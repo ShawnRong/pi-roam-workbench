@@ -129,7 +129,7 @@ async function opened(
 				next += 1;
 				values.set(current);
 				nextNumber.set(next);
-				return null;
+				return { number: made.number };
 			},
 			updateTask: async (args: {
 				number: number;

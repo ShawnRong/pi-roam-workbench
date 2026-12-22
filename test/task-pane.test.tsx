@@ -71,7 +71,7 @@ async function opened(at: { readonly thing?: boolean } = {}): Promise<PageStandI
 		standIn(TaskKind, ({ self }) => ({
 			tasks: () => tasks.watch(self),
 			nextNumber: () => nextNumber.watch(self),
-			addTask: async () => null,
+			addTask: async () => ({ number: nextNumber.value }),
 			updateTask: async () => null,
 		})),
 	];

@@ -6,6 +6,7 @@
 import {
 	arr,
 	editor,
+	type IdOf,
 	int,
 	nul,
 	obj,
@@ -69,7 +70,7 @@ const TaskKindV1 = workbenchPlugin.thing("task", {
  * A project's task board: a thing living in the project workspace, named "Task" in the rail. Version 2 keeps its
  * tasks and the next number; Read reads them, Write adds and changes a task.
  */
-export const TaskKind = TaskKindV1.evolve(
+const TaskKindV2 = TaskKindV1.evolve(
 	(e) =>
 		e
 			.addState("tasks", arr(TaskSchema, { max: 2000 }))
@@ -102,6 +103,18 @@ export const TaskKind = TaskKindV1.evolve(
 			}),
 	{ atLeast: { write: participant } },
 );
+
+/**
+ * Version 3: `addTask` answers the number the board gave the task, so the agents' `add` tool answers what it made;
+ * older holders keep the `null` they know (`accepts` in `server.ts`). The stored board is the same value as before.
+ */
+export const TaskKind = TaskKindV2.evolve((e) => e.result("addTask", obj({ number: int({ min: 1 }) })));
+
+/** A task board's id: a thing of `TaskKind`. */
+export type TaskId = IdOf<typeof TaskKind>;
+
+/** A task board's id as a schema (see `TaskId`). */
+export const TaskId = str<TaskId>();
 
 /** Every project below Pi, by name: the page keeps a Task thing in each (a project's `Task` row). */
 export const Projects = workbenchPlugin.selection("projects", {

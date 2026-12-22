@@ -1,3 +1,21 @@
+## [0.2.0]
+
+### Added
+
+- The task board's tools for agents, on the `workbench.task` kind (`worker.ts`): `workbench__task__list`,
+  `workbench__task__read`, `workbench__task__add` and `workbench__task__update`, behind code mode, each with a
+  structured answer so a script can call and compose them. They come with the board: every session the board thing
+  comes down to gets them (a board at a workspace reaches every session below it; a project's board, its sessions), and
+  the board's ticks gate them — Read lists and reads a task, Write (a Participant) adds and changes one.
+- `task` names the board to act on; left out, a tool takes the nearest `Task` thing coming down to the session (its
+  project's, else the workspace's above it), so summarizing a settled demand into a task is one call.
+- Turning a conversation into a task: the namespace line and the tools' instructions (`api("workbench__task")`) tell
+  agents to add the demand once the person has settled it, filling every field — a short imperative title, status,
+  agent, and a Markdown description written as the ticket in the workbench's template (Problem Statement, Solution,
+  User Stories, Implementation Decisions, Testing Decisions, Out of Scope, Further Notes).
+- The `workbench.task` kind's version 3: `addTask` answers `{ number }`, the number the board gave the task (version 2's
+  holders keep its `null`, through `accepts`).
+
 ## [0.1.0]
 
 ### Added

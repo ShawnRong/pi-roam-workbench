@@ -1,5 +1,5 @@
-// The task board on the server: adding a task takes the next number and starts its fields; a Participant updates it;
-// a Viewer reads its tasks and can change nothing; a refused write names its reason. Run with `npm test`.
+// The task board on the server: adding a task takes the next number, answers it and starts its fields; a Participant
+// updates it; a Viewer reads its tasks and can change nothing; a refused write names its reason. Run with `npm test`.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
@@ -24,9 +24,12 @@ it("adds tasks numbered in order and starts them in the chosen status", async ()
 	await k.role(k.pi, board, { kind: "person", person: ann.person }, "participant");
 	await k.holding(ann, k.pi, board, async (ref, ctx) => {
 		await until(ref.tasks!, (tasks) => tasks.length === 0, within("the empty board", ctx));
-		await ref.addTask!(
-			{ title: "  Build the board  ", status: "in_progress", agent: "Insighter", description: "First pass" },
-			ctx,
+		assert.deepEqual(
+			await ref.addTask!(
+				{ title: "  Build the board  ", status: "in_progress", agent: "Insighter", description: "First pass" },
+				ctx,
+			),
+			{ number: 1 },
 		);
 		const [first] = await until(ref.tasks!, (tasks) => tasks.length === 1, within("the first task", ctx));
 		assert.equal(first.number, 1);
@@ -38,7 +41,7 @@ it("adds tasks numbered in order and starts them in the chosen status", async ()
 		assert.ok(first.startedAt > 0, "a running task keeps when its run started");
 		await until(ref.nextNumber!, (n) => n === 2, within("the next number", ctx));
 
-		await ref.addTask!({ title: "Cut the release" }, ctx);
+		assert.deepEqual(await ref.addTask!({ title: "Cut the release" }, ctx), { number: 2 });
 		const tasks = await until(ref.tasks!, (all) => all.length === 2, within("the second task", ctx));
 		assert.equal(tasks[1]?.number, 2, "a removed number is never reused");
 		assert.equal(tasks[1]?.status, "todo");

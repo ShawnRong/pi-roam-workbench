@@ -24,6 +24,8 @@ type Status = Static<typeof TaskStatusSchema>;
 export default defineFacet((host) => {
 	thingServer(host, TaskKind, {
 		values: [Board],
+		// Holders of version 2 still call `addTask` for the `null` they know: the number goes to version 3's callers.
+		accepts: { 2: { methods: { addTask: { result: () => null } } } },
 		implement: ({ thing, self }) => {
 			const board = Board.at(self, thing);
 			return {
@@ -36,10 +38,13 @@ export default defineFacet((host) => {
 							message: messages.message("titleRequired"),
 						});
 					}
+					// The number this add took, as the value's transaction gave it: a retried transaction gives the one it kept.
+					let number = 0;
 					await board.update((value) => {
 						const at = now();
+						number = value.nextNumber;
 						const next: Task = {
-							number: value.nextNumber,
+							number,
 							title: trimmed,
 							status: status ?? "todo",
 							description: description ?? "",
@@ -51,7 +56,7 @@ export default defineFacet((host) => {
 						};
 						return { tasks: [...value.tasks, next], nextNumber: value.nextNumber + 1 };
 					}, ctx);
-					return null;
+					return { number };
 				},
 				updateTask: async (patch, ctx) => {
 					await board.update((value) => {
