@@ -3,8 +3,16 @@
 
 import { SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { DragEvent } from "react";
-import { ageOf, type BoardTask, formatElapsed, formatTokens, isRunning, type TaskStatus } from "./domain.ts";
-import { STATUS_LABEL } from "./labels.ts";
+import {
+	ageOf,
+	type BoardDispatch,
+	type BoardTask,
+	formatElapsed,
+	formatTokens,
+	isRunning,
+	type TaskStatus,
+} from "./domain.ts";
+import { BLOCKED_LABEL, STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 
@@ -70,6 +78,31 @@ export function StatusBadge({ task, now }: { readonly task: BoardTask; readonly 
 	);
 }
 
+/**
+ * What a dispatched task's agent last said: the permission or question it waits for while blocked, or why it failed.
+ * Nothing while it works (the badge says how long) or once it is done.
+ */
+export function DispatchNote({ dispatch }: { readonly dispatch: BoardDispatch | undefined }) {
+	const { t } = useMessages(messages);
+	if (dispatch === undefined) return null;
+	const said =
+		dispatch.phase === "blocked"
+			? dispatch.message !== ""
+				? dispatch.message
+				: dispatch.blockedKind === undefined
+					? ""
+					: t(BLOCKED_LABEL[dispatch.blockedKind])
+			: dispatch.phase === "error"
+				? dispatch.message
+				: "";
+	if (said === "") return null;
+	return (
+		<span className={styles.dispatchNote} data-task-dispatch-said={dispatch.phase}>
+			{said}
+		</span>
+	);
+}
+
 /** Who works on a task: a small agent mark, and its name where the place is wide (a list row). */
 export function AgentMark({ agent, named = false }: { readonly agent: string; readonly named?: boolean }) {
 	if (agent === "") return null;
@@ -131,6 +164,7 @@ export function TaskCard({
 				{fields.agent ? <AgentMark agent={task.agent} /> : null}
 			</span>
 			<span className={styles.cardTitle}>{task.title}</span>
+			<DispatchNote dispatch={task.dispatch} />
 			<span className={styles.cardMarks}>
 				<StatusBadge now={now} task={task} />
 			</span>

@@ -24,7 +24,7 @@ beforeEach(async () => {
 afterEach(() => k.close());
 after(removePluginCopy);
 
-it("declares list, read, add and update, with the namespace's description and how to use them", async () => {
+it("declares list, read, add, update, dispatch and cancel, with the description and how to use them", async () => {
 	const contributed = (await k.worker(S1)).contributions(KindTools);
 	const entry = contributed.flatMap(({ value }) => value).find(({ kind }) => kind === TaskKind.name);
 	assert.ok(entry !== undefined, "the worker facet declares the task kind's tools");
@@ -33,10 +33,12 @@ it("declares list, read, add and update, with the namespace's description and ho
 	assert.match(entry.instructions ?? "", /Problem Statement/);
 	assert.match(entry.instructions ?? "", /User Stories/);
 	const names = entry.tools({} as SessionObjects).map(({ name }) => name);
-	assert.deepEqual(names.sort(), ["add", "list", "read", "update"]);
+	assert.deepEqual(names.sort(), ["add", "cancel", "dispatch", "list", "read", "update"]);
 	// The installed names: the kind's agent form and each tool's verb.
 	assert.deepEqual(names.map((name) => agentTool(TaskKind.name, name)).sort(), [
 		"workbench__task__add",
+		"workbench__task__cancel",
+		"workbench__task__dispatch",
 		"workbench__task__list",
 		"workbench__task__read",
 		"workbench__task__update",

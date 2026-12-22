@@ -23,24 +23,49 @@ My development workflow workbench: a **Task** board in every project.
   Implementation Decisions, Testing Decisions, Out of Scope, Further Notes — in the description) and `add` fills in its
   fields: status and agent too. `task` names the board; left out, the tools take the nearest board coming down to the
   session, so summarizing a demand is one call.
+- Dispatch settings (the **Settings** button at the board's top right): the board's dispatch templates, each an agent
+  CLI (Claude Code or Pi), the skills to invoke (e.g. `pstack:poteto-mode`) and an extra prompt, and which template is
+  the default. Templates and the default live on the board.
+- Dispatching a task: a task's sheet has a Dispatch box — a dropdown of the templates (the default picked first), a
+  note for that dispatch alone, and **Dispatch**. It opens the agent CLI in a Rex pane with the prompt built from the
+  template and the ticket, and moves the task to In progress with its dispatch record. When a Rex session already works
+  in the project folder (a pane's working directory), the agent opens as a new pane split below it instead of a new
+  session; otherwise a session is made there.
+- The agent's status follows on the board: the server's listener streams `rex events --all --json`, folds each
+  dispatched block's program status records (OSC 7501) into one phase — working, blocked (a permission prompt, a
+  question, a sign-in), done, error — and moves the task: In progress while it works, Pending with what it waits for
+  while blocked, In review when it is done, Stuck when it fails, exits non-zero, loses its pane or goes quiet while
+  working (10 minutes). The watched blocks and their program status snapshots survive a restart. A blocked or failed
+  task's card says what the agent waits for; a live dispatch can be cancelled from its sheet (**Cancel dispatch**:
+  the Rex pane closes, the record goes, the task returns to To do).
+- Agents can dispatch and cancel too: `workbench__task__dispatch` and `workbench__task__cancel` beside `list`,
+  `read`, `add` and `update`; `read` answers a task's dispatch record (phase, blocked kind, message).
+- Rex is looked for where Rex puts it: `REX_BIN_DIR` when set, then `PATH`, then the copy inside the Rex app (Rex sets
+  those for the terminals it opens; a Pi server started elsewhere has neither, so the app's copy is the fallback).
 
 ## Files
 
 | File | What it holds |
 | --- | --- |
 | `plugin.ts` | The maker of the plugin's names. |
-| `contract.ts` | The `workbench.task` kind (its tasks and methods, versions 1 to 3), its view and the projects selection. |
+| `contract.ts` | The `workbench.task` kind (its tasks, dispatch templates and methods, versions 1 to 5), its view and the projects selection. |
 | `contract.web.ts` | The `workbench.pane` side entry's token: the Task pane in a session's area. |
-| `domain.ts` | The board's pure rules: statuses, order, counts, search, tokens, elapsed runs and ages. |
+| `domain.ts` | The board's pure rules: statuses, order, counts, search, tokens, elapsed runs, ages, and the agent CLIs and skills a template keeps. |
 | `labels.ts` | The message key each status goes by. |
 | `messages.ts` | Every text the plugin says. |
-| `server.ts` | The kind on the server: its tasks in a value per board, `addTask` and `updateTask`, the selection. |
-| `worker.ts` | The kind's tools for agents: `list`, `read`, `add` and `update`, and how a conversation becomes a task. |
+| `server.ts` | The kind on the server: its tasks and templates in a value per board, `addTask`, `updateTask`, `saveDispatchTemplates` and `dispatchTask`, the selection. |
+| `agents.ts` | The agent CLI table (Claude Code, Pi) and the dispatch prompt builder; pure. |
+| `rex.ts` | The Rex CLI runner: sessions, blocks, a pane's folder, a new session and a new pane, the program status snapshot, the event stream, closing a block or a session, and where `rex` is found (`REX_BIN_DIR`, `PATH`, the app's copy). |
+| `dispatch.ts` | Which Rex session a dispatch runs in: the remembered or folder-matching session gets a new pane, else a new session. |
+| `dispatch-watch.ts` | The fold, pure: program status records to one phase, the lines of `rex events --json` to what they say of a block, the ends and the stall. |
+| `watch.ts` | The listener: the watched blocks table, `rex events --all --json`, the snapshots, and the phase changes written to the tasks. |
+| `worker.ts` | The kind's tools for agents: `list`, `read`, `add`, `update`, `dispatch` and `cancel`, and how a conversation becomes a task. |
 | `web.tsx` | The page's registrations: the kind's view, the page hold that keeps a Task thing in every project, the Task pane in a session's "+" menu. |
 | `task-pane.tsx` | The Task pane: the board of the project the session works in. |
 | `task-screen.tsx` | The Task view: its header, List, Board and Plan, search, Display and the board's card drags. |
 | `task-parts.tsx` | The status mark and badge, the agent mark, a card and a row. |
-| `task-form.tsx` | New task's sheet and a task's own sheet: their fields, the Markdown description read in place and the actions. |
+| `task-form.tsx` | New task's sheet and a task's own sheet: their fields, the Markdown description read in place, the Dispatch box and the actions. |
+| `dispatch-settings.tsx` | The Dispatch settings sheet: the board's dispatch templates and the default one. |
 | `task.module.css` | The board's look, in Elanor's tokens. |
 
 ## Develop

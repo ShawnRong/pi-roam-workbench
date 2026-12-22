@@ -1,18 +1,55 @@
-// The task board on the server: its tasks and next number in one value per board (the base stores, versions and
-// retires it with the board), the methods that add and change a task, and the projects selection the page reads to
-// keep a Task thing in every project.
+// The task board on the server: its tasks, next number and dispatch templates in one value per board (the base stores,
+// versions and retires it with the board), the methods that add and change a task and run or configure its dispatch,
+// and the projects selection the page reads to keep a Task thing in every project.
 
-import { defineFacet, invalid, type Static } from "@earendil-works/pi-roam/v1";
+import {
+	ChordError,
+	type Ctx,
+	defineFacet,
+	invalid,
+	type PiRoamPrincipal,
+	type Static,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { serveSelections, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { BoardSchema, EMPTY_BOARD, Projects, type Task, TaskKind, type TaskStatusSchema } from "./contract.ts";
+import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
+import { agentCommand, buildDispatchPrompt } from "./agents.ts";
+import {
+	BoardSchema,
+	type BoardValue,
+	type Dispatch,
+	type DispatchTemplate,
+	EMPTY_BOARD,
+	Projects,
+	type Task,
+	TaskKind,
+	type TaskStatusSchema,
+} from "./contract.ts";
+import { dispatchToRex } from "./dispatch.ts";
+import { DISPATCH_MESSAGE_MAX, isLivePhase, statusForPhase } from "./domain.ts";
 import { messages } from "./messages.ts";
 import { workbenchPlugin } from "./plugin.ts";
+import { RexCli } from "./rex.ts";
+import { DispatchWatch, serveDispatchWatch } from "./watch.ts";
 
-/** A board's tasks and next number, one value per board: the base stores it, versions it and retires it with it. */
+/**
+ * A board's tasks, next number and dispatch templates, one value per board: the base stores it, versions it and
+ * retires it with it. Version 2 adds the dispatch templates and their default; version 3 the dispatch's blocked kind
+ * and exit code (both left out of earlier dispatches).
+ */
 const Board = workbenchPlugin.thingValue(TaskKind, "data", {
-	version: 1,
+	version: 3,
 	schema: BoardSchema,
 	empty: EMPTY_BOARD,
+	migrate: (old, from) => {
+		const before = (typeof old === "object" && old !== null ? old : {}) as Partial<BoardValue>;
+		return {
+			tasks: Array.isArray(before.tasks) ? before.tasks : [],
+			nextNumber: typeof before.nextNumber === "number" ? before.nextNumber : 1,
+			templates: from >= 2 && Array.isArray(before.templates) ? before.templates : [],
+			defaultTemplate: from >= 2 && typeof before.defaultTemplate === "string" ? before.defaultTemplate : "",
+		};
+	},
 });
 
 /** Now, as a task keeps its times (milliseconds since the epoch). */
@@ -22,15 +59,31 @@ const now = (): number => Date.now();
 type Status = Static<typeof TaskStatusSchema>;
 
 export default defineFacet((host) => {
+	const rex = new RexCli();
+	serveDispatchWatch(host, rex);
 	thingServer(host, TaskKind, {
 		values: [Board],
 		// Holders of version 2 still call `addTask` for the `null` they know: the number goes to version 3's callers.
 		accepts: { 2: { methods: { addTask: { result: () => null } } } },
-		implement: ({ thing, self }) => {
+		implement: ({ thing, workspace, self }) => {
 			const board = Board.at(self, thing);
+			// The blocks the listener follows: this board's dispatches are added when one starts and dropped when it is
+			// cancelled; the listener writes their phases back through `applyDispatch`.
+			const watch = self.get(DispatchWatch, {});
+			/** The board's value now, watched once and let go. */
+			const current = async (ctx: Ctx<PiRoamPrincipal>) => {
+				const watched = await board.value.watch(ctx);
+				try {
+					return watched.value;
+				} finally {
+					await watched.stop();
+				}
+			};
 			return {
 				tasks: () => self.derive([board.value], ([value]) => value.tasks),
 				nextNumber: () => self.derive([board.value], ([value]) => value.nextNumber),
+				templates: () => self.derive([board.value], ([value]) => value.templates),
+				defaultTemplate: () => self.derive([board.value], ([value]) => value.defaultTemplate),
 				addTask: async ({ title, status, agent, description }, ctx) => {
 					const trimmed = title.trim();
 					if (trimmed === "") {
@@ -54,7 +107,7 @@ export default defineFacet((host) => {
 							createdAt: at,
 							updatedAt: at,
 						};
-						return { tasks: [...value.tasks, next], nextNumber: value.nextNumber + 1 };
+						return { ...value, tasks: [...value.tasks, next], nextNumber: value.nextNumber + 1 };
 					}, ctx);
 					return { number };
 				},
@@ -62,31 +115,31 @@ export default defineFacet((host) => {
 					await board.update((value) => {
 						const at = now();
 						const index = value.tasks.findIndex((task) => task.number === patch.number);
-						const current = value.tasks[index];
-						if (current === undefined) {
+						const currentTask = value.tasks[index];
+						if (currentTask === undefined) {
 							throw invalid("args", "workbench: no task with that number", {
 								message: messages.message("taskNotFound"),
 							});
 						}
-						const title = patch.title === undefined ? current.title : patch.title.trim();
+						const title = patch.title === undefined ? currentTask.title : patch.title.trim();
 						if (title === "") {
 							throw invalid("args", "workbench: a task needs a title", {
 								message: messages.message("titleRequired"),
 							});
 						}
-						const status: Status = patch.status ?? current.status;
+						const status: Status = patch.status ?? currentTask.status;
 						const startedAt =
 							status === "in_progress"
-								? current.status === "in_progress" && current.startedAt > 0
-									? current.startedAt
+								? currentTask.status === "in_progress" && currentTask.startedAt > 0
+									? currentTask.startedAt
 									: at
 								: 0;
 						const next: Task = {
-							...current,
+							...currentTask,
 							title,
 							status,
-							description: patch.description === undefined ? current.description : patch.description,
-							agent: patch.agent === undefined ? current.agent : patch.agent.trim(),
+							description: patch.description === undefined ? currentTask.description : patch.description,
+							agent: patch.agent === undefined ? currentTask.agent : patch.agent.trim(),
 							startedAt,
 							updatedAt: at,
 						};
@@ -96,8 +149,235 @@ export default defineFacet((host) => {
 					}, ctx);
 					return null;
 				},
+				saveDispatchTemplates: async ({ templates, defaultTemplate }, ctx) => {
+					const cleaned: DispatchTemplate[] = templates.map((template) => ({
+						id: template.id.trim(),
+						name: template.name.trim(),
+						agent: template.agent.trim(),
+						skills: template.skills.map((skill) => skill.trim()).filter((skill) => skill !== ""),
+						prompt: template.prompt.trim(),
+					}));
+					if (cleaned.some((template) => template.id === "")) {
+						throw invalid("args", "workbench: a dispatch template needs an id", {
+							message: messages.message("templateInvalid"),
+						});
+					}
+					if (new Set(cleaned.map((template) => template.id)).size !== cleaned.length) {
+						throw invalid("args", "workbench: two dispatch templates share an id", {
+							message: messages.message("templateInvalid"),
+						});
+					}
+					if (cleaned.some((template) => template.name === "")) {
+						throw invalid("args", "workbench: a dispatch template needs a name", {
+							message: messages.message("templateNameRequired"),
+						});
+					}
+					const ids = new Set(cleaned.map((template) => template.id));
+					await board.update((value) => {
+						const wanted = defaultTemplate === undefined ? value.defaultTemplate : defaultTemplate.trim();
+						// A default left out that no longer exists (the template it named was removed) is dropped.
+						const chosen = ids.has(wanted) ? wanted : "";
+						return { ...value, templates: cleaned, defaultTemplate: chosen };
+					}, ctx);
+					return null;
+				},
+				dispatchTask: async ({ number, template: templateId, note, folder }, ctx) => {
+					const value = await current(ctx);
+					const task = value.tasks.find((one) => one.number === number);
+					if (task === undefined) {
+						throw invalid("args", "workbench: no task with that number", {
+							message: messages.message("taskNotFound"),
+						});
+					}
+					// One dispatch at a time: the task's sheet shows the running one until it ends or is cancelled.
+					if (task.dispatch !== undefined && isLivePhase(task.dispatch.phase)) {
+						throw invalid("args", "workbench: this task already has a dispatch running", {
+							message: messages.message("dispatchBusy"),
+						});
+					}
+					const template = pickTemplate(value, templateId);
+					const prompt = buildDispatchPrompt({ task, template, note });
+					const command = agentCommand(template.agent, prompt);
+					if (command === undefined) {
+						throw invalid("args", `workbench: unknown agent CLI ${template.agent}`, {
+							message: messages.message("unknownAgent", template.agent),
+						});
+					}
+					const cwd = folder?.trim() || (await projectFolder(workspace, ctx));
+					if (cwd === undefined || cwd === "") {
+						throw invalid("args", "workbench: this board is in no project folder", {
+							message: messages.message("noFolder"),
+						});
+					}
+					const remembered = value.tasks.flatMap((one) =>
+						one.dispatch === undefined ? [] : [one.dispatch.sessionId],
+					);
+					let opened: { sessionId: string; blockId: string; windowId: string };
+					try {
+						opened = await dispatchToRex(rex, {
+							folder: cwd,
+							label: `#${task.number} ${task.title}`,
+							argv: [command.command, ...command.args],
+							remembered,
+						});
+					} catch (error) {
+						const detail = error instanceof Error ? error.message : String(error);
+						throw new ChordError({
+							code: "unavailable",
+							message: `workbench: rex failed to open the dispatch: ${detail}`,
+							details: { message: messages.message("rexFailed", detail) },
+						});
+					}
+					const at = now();
+					const dispatch: Dispatch = {
+						agent: template.agent,
+						template: template.id,
+						sessionId: opened.sessionId,
+						blockId: opened.blockId,
+						windowId: opened.windowId,
+						phase: "starting",
+						message: "",
+						dispatchedAt: at,
+						lastEventAt: at,
+						finishedAt: 0,
+					};
+					await board.update((boardValue) => {
+						const index = boardValue.tasks.findIndex((one) => one.number === number);
+						const existing = boardValue.tasks[index];
+						if (existing === undefined) {
+							throw invalid("args", "workbench: no task with that number", {
+								message: messages.message("taskNotFound"),
+							});
+						}
+						if (existing.dispatch !== undefined && isLivePhase(existing.dispatch.phase)) {
+							throw invalid("args", "workbench: this task already has a dispatch running", {
+								message: messages.message("dispatchBusy"),
+							});
+						}
+						const tasks = [...boardValue.tasks];
+						tasks[index] = { ...existing, dispatch, status: "in_progress", startedAt: at, updatedAt: at };
+						return { ...boardValue, tasks };
+					}, ctx);
+					// The listener follows the new block from here on; a failure to register leaves the dispatch as it is.
+					await watch.add(
+						{ board: thing, workspace, number, sessionId: opened.sessionId, blockId: opened.blockId },
+						ctx,
+					);
+					return { sessionId: opened.sessionId, blockId: opened.blockId };
+				},
+				applyDispatch: async ({ number, phase, blockedKind, message, exitCode }, ctx) => {
+					await board.update((boardValue) => {
+						const at = now();
+						const index = boardValue.tasks.findIndex((one) => one.number === number);
+						const task = boardValue.tasks[index];
+						if (task === undefined || task.dispatch === undefined) return boardValue;
+						const dispatch = task.dispatch;
+						const blocked = phase === "blocked" && blockedKind !== undefined;
+						const said = (message ?? "").trim().slice(0, DISPATCH_MESSAGE_MAX);
+						const ended = phase === "done" || phase === "error";
+						const finishedAt = ended
+							? dispatch.phase === phase && dispatch.finishedAt > 0
+								? dispatch.finishedAt
+								: at
+							: 0;
+						if (
+							dispatch.phase === phase &&
+							dispatch.blockedKind === (blocked ? blockedKind : undefined) &&
+							dispatch.message === said &&
+							dispatch.exitCode === exitCode &&
+							dispatch.finishedAt === finishedAt
+						) {
+							return boardValue;
+						}
+						const status = statusForPhase(phase);
+						const startedAt =
+							status === "in_progress"
+								? task.status === "in_progress" && task.startedAt > 0
+									? task.startedAt
+									: at
+								: 0;
+						const next: Dispatch = {
+							agent: dispatch.agent,
+							template: dispatch.template,
+							sessionId: dispatch.sessionId,
+							blockId: dispatch.blockId,
+							windowId: dispatch.windowId,
+							phase,
+							...(blocked ? { blockedKind } : {}),
+							message: said,
+							dispatchedAt: dispatch.dispatchedAt,
+							lastEventAt: at,
+							finishedAt,
+							...(exitCode === undefined ? {} : { exitCode }),
+						};
+						const tasks = [...boardValue.tasks];
+						tasks[index] = { ...task, status, startedAt, updatedAt: at, dispatch: next };
+						return { ...boardValue, tasks };
+					}, ctx);
+					return null;
+				},
+				cancelDispatch: async ({ number }, ctx) => {
+					const value = await current(ctx);
+					const task = value.tasks.find((one) => one.number === number);
+					if (task === undefined) {
+						throw invalid("args", "workbench: no task with that number", {
+							message: messages.message("taskNotFound"),
+						});
+					}
+					const dispatch = task.dispatch;
+					if (dispatch === undefined) {
+						throw invalid("args", "workbench: this task has no dispatch to cancel", {
+							message: messages.message("noDispatch"),
+						});
+					}
+					// Forgotten first: the pane's closing must not be read as the agent's failure.
+					await watch.remove({ board: thing, number }, ctx);
+					try {
+						await rex.closeBlock(dispatch.sessionId, dispatch.blockId);
+					} catch {
+						// The pane (or its session) may be gone already: the record goes either way.
+					}
+					await board.update((boardValue) => {
+						const at = now();
+						const index = boardValue.tasks.findIndex((one) => one.number === number);
+						const existing = boardValue.tasks[index];
+						if (existing === undefined) return boardValue;
+						const { dispatch: _dropped, ...rest } = existing;
+						const tasks = [...boardValue.tasks];
+						tasks[index] = { ...rest, status: "todo", startedAt: 0, updatedAt: at };
+						return { ...boardValue, tasks };
+					}, ctx);
+					return null;
+				},
 			};
 		},
 	});
 	serveSelections(host, [Projects]);
 });
+
+/** The template a dispatch picks: the one named, else the board's default; refused when there is none. */
+function pickTemplate(value: BoardValue, templateId: string | undefined): DispatchTemplate {
+	const wanted = (templateId ?? "").trim() || value.defaultTemplate;
+	if (wanted === "") {
+		throw invalid("args", "workbench: no dispatch template is chosen", {
+			message: messages.message("templateRequired"),
+		});
+	}
+	const found = value.templates.find((template) => template.id === wanted);
+	if (found === undefined) {
+		throw invalid("args", "workbench: no dispatch template with that id", {
+			message: messages.message("templateNotFound"),
+		});
+	}
+	return found;
+}
+
+/** The folder the board's project works in, from the nearest session defaults; none when the place has no folder. */
+async function projectFolder(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>): Promise<string | undefined> {
+	try {
+		const defaults = await nearestDefaults(workspace, ctx);
+		return defaults.location?.kind === "folder" ? defaults.location.location.folder : undefined;
+	} catch {
+		return undefined;
+	}
+}

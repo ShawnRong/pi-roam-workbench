@@ -18,12 +18,71 @@ import {
 	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { AGENT_MAX, DESCRIPTION_MAX, TASK_STATUSES, TITLE_MAX } from "./domain.ts";
+import {
+	AGENT_MAX,
+	BLOCKED_KINDS,
+	DESCRIPTION_MAX,
+	DISPATCH_MESSAGE_MAX,
+	DISPATCH_NOTE_MAX,
+	DISPATCH_PHASES,
+	FOLDER_MAX,
+	TASK_STATUSES,
+	TEMPLATE_ID_MAX,
+	TEMPLATE_NAME_MAX,
+	TEMPLATE_PROMPT_MAX,
+	TEMPLATE_SKILL_MAX,
+	TEMPLATE_SKILLS_MAX,
+	TEMPLATES_MAX,
+	TITLE_MAX,
+} from "./domain.ts";
 import { messages } from "./messages.ts";
 import { workbenchPlugin } from "./plugin.ts";
 
 /** A task's status, as its field keeps it. */
 export const TaskStatusSchema = oneOf(...TASK_STATUSES);
+
+/**
+ * A dispatch template: an agent CLI to run a task in, the skills it should invoke first (their triggers, such as
+ * `pstack:poteto-mode`) and words to add after the ticket.
+ */
+export const DispatchTemplateSchema = obj({
+	id: str({ max: TEMPLATE_ID_MAX }),
+	name: str({ max: TEMPLATE_NAME_MAX }),
+	agent: str({ max: AGENT_MAX }),
+	skills: arr(str({ max: TEMPLATE_SKILL_MAX }), { max: TEMPLATE_SKILLS_MAX }),
+	prompt: str({ max: TEMPLATE_PROMPT_MAX }),
+});
+
+/** A dispatch template as the board keeps it. */
+export type DispatchTemplate = Static<typeof DispatchTemplateSchema>;
+
+/** Where a dispatch is in its run, as the board folds what its agent reported. */
+export const DispatchPhaseSchema = oneOf(...DISPATCH_PHASES);
+
+/** Where a dispatch is in its run (see `DispatchPhaseSchema`). */
+export type DispatchPhase = Static<typeof DispatchPhaseSchema>;
+
+/** Why a blocked agent waits: a permission prompt, a question, or a sign-in. */
+export const BlockedKindSchema = oneOf(...BLOCKED_KINDS);
+
+/** A task's dispatch: the Rex session and block running an agent CLI for it, and what that run last said. */
+export const DispatchSchema = obj({
+	agent: str({ max: AGENT_MAX }),
+	template: str({ max: TEMPLATE_ID_MAX }),
+	sessionId: str({ max: 200 }),
+	blockId: str({ max: 200 }),
+	windowId: str({ max: 200 }),
+	phase: DispatchPhaseSchema,
+	blockedKind: opt(BlockedKindSchema),
+	message: str({ max: DISPATCH_MESSAGE_MAX }),
+	dispatchedAt: int({ min: 0 }),
+	lastEventAt: int({ min: 0 }),
+	finishedAt: int({ min: 0 }),
+	exitCode: opt(int({ min: 0, max: 255 })),
+});
+
+/** A task's dispatch as the board keeps it. */
+export type Dispatch = Static<typeof DispatchSchema>;
 
 /** What a task keeps, as its one row in the board's tasks: its number, its words and what its last run cost. */
 export const TaskSchema = obj({
@@ -36,22 +95,31 @@ export const TaskSchema = obj({
 	startedAt: int({ min: 0 }),
 	createdAt: int({ min: 0 }),
 	updatedAt: int({ min: 0 }),
+	dispatch: opt(DispatchSchema),
 });
 
 /** A task as the board keeps it. */
 export type Task = Static<typeof TaskSchema>;
 
-/** What the board keeps: its tasks, in the order they were made, and the number the next task takes. */
+/**
+ * What the board keeps: its tasks, in the order they were made, the number the next task takes, its dispatch templates
+ * and the one a dispatch picks when none is chosen.
+ */
 export const BoardSchema = obj({
 	tasks: arr(TaskSchema, { max: 2000 }),
 	nextNumber: int({ min: 1 }),
+	templates: arr(DispatchTemplateSchema, { max: TEMPLATES_MAX }),
+	defaultTemplate: str({ max: TEMPLATE_ID_MAX }),
 });
 
-/** A board's fields before anything was written: the value's `empty`. */
-export const EMPTY_BOARD: Static<typeof BoardSchema> = { tasks: [], nextNumber: 1 };
+/** A board as the board keeps it. */
+export type BoardValue = Static<typeof BoardSchema>;
 
-/** What the task board's view reads: its tasks. */
-export const TASK_READ = ["tasks"] as const;
+/** A board's fields before anything was written: the value's `empty`. */
+export const EMPTY_BOARD: BoardValue = { tasks: [], nextNumber: 1, templates: [], defaultTemplate: "" };
+
+/** What the task board's view reads: its tasks and its dispatch templates. */
+export const TASK_READ = ["tasks", "templates", "defaultTemplate"] as const;
 
 /** A task board's view (`workbench.task`). */
 export const TaskView = workbenchPlugin.view("task");
@@ -108,7 +176,71 @@ const TaskKindV2 = TaskKindV1.evolve(
  * Version 3: `addTask` answers the number the board gave the task, so the agents' `add` tool answers what it made;
  * older holders keep the `null` they know (`accepts` in `server.ts`). The stored board is the same value as before.
  */
-export const TaskKind = TaskKindV2.evolve((e) => e.result("addTask", obj({ number: int({ min: 1 }) })));
+const TaskKindV3 = TaskKindV2.evolve((e) => e.result("addTask", obj({ number: int({ min: 1 }) })));
+
+/**
+ * Version 4: dispatch templates and the default one, saved on the board; and `dispatchTask`, which hands a task to an
+ * agent CLI in a Rex session (the board value's version 2 keeps them, `server.ts`).
+ */
+const TaskKindV4 = TaskKindV3.evolve((e) =>
+	e
+		.addState("templates", arr(DispatchTemplateSchema, { max: TEMPLATES_MAX }))
+		.addState("defaultTemplate", str({ max: TEMPLATE_ID_MAX }))
+		.addMethod(
+			"saveDispatchTemplates",
+			obj({
+				templates: arr(DispatchTemplateSchema, { max: TEMPLATES_MAX }),
+				defaultTemplate: opt(str({ max: TEMPLATE_ID_MAX })),
+			}),
+			nul(),
+		)
+		.addMethod(
+			"dispatchTask",
+			obj({
+				number: int({ min: 1 }),
+				template: opt(str({ max: TEMPLATE_ID_MAX })),
+				note: opt(str({ max: DISPATCH_NOTE_MAX })),
+				folder: opt(str({ max: FOLDER_MAX })),
+			}),
+			obj({ sessionId: str({ max: 200 }), blockId: str({ max: 200 }) }),
+		)
+		.changeTick("read", { gives: ["tasks", "nextNumber", "templates", "defaultTemplate"] })
+		.changeTick("write", {
+			gives: ["read", "addTask", "updateTask", "saveDispatchTemplates", "dispatchTask"],
+		}),
+);
+
+/**
+ * Version 5: `applyDispatch`, which writes what Rex reported of a dispatch (its phase, being blocked, its end) into
+ * the task, and `cancelDispatch`, which ends a live dispatch and drops its record. Both run behind Write: the server's
+ * listener applies the phases, an agent or a person may cancel one.
+ */
+export const TaskKind = TaskKindV4.evolve((e) =>
+	e
+		.addMethod(
+			"applyDispatch",
+			obj({
+				number: int({ min: 1 }),
+				phase: DispatchPhaseSchema,
+				blockedKind: opt(BlockedKindSchema),
+				message: opt(str({ max: DISPATCH_MESSAGE_MAX })),
+				exitCode: opt(int({ min: 0, max: 255 })),
+			}),
+			nul(),
+		)
+		.addMethod("cancelDispatch", obj({ number: int({ min: 1 }) }), nul())
+		.changeTick("write", {
+			gives: [
+				"read",
+				"addTask",
+				"updateTask",
+				"saveDispatchTemplates",
+				"dispatchTask",
+				"applyDispatch",
+				"cancelDispatch",
+			],
+		}),
+);
 
 /** A task board's id: a thing of `TaskKind`. */
 export type TaskId = IdOf<typeof TaskKind>;

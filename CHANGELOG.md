@@ -1,3 +1,46 @@
+## [0.4.0]
+
+### Added
+
+- The dispatch listener (`watch.ts`, `dispatch-watch.ts`): the server streams `rex events --all --json` while blocks
+  are watched, folds each block's program status records (OSC 7501) into one phase (`blocked > error > working > done >
+  idle`, ties to the latest), and moves the task through `applyDispatch`: In progress while the agent works, Pending
+  (with its `blockedKind` and message) while it waits on a person, In review when it is done, Stuck when it fails,
+  exits non-zero, loses its pane or goes quiet while working (the stall rule, 10 minutes). Each block's snapshot
+  (`program_status`) is read as the stream starts, and the watched blocks live in a table, so a restart or a reload
+  catches up and carries on. `workbench.task` version 5 adds `applyDispatch` and `cancelDispatch`; the board value is
+  version 3 (dispatches keep `blockedKind` and `exitCode`; older boards migrate).
+- Cancelling a dispatch: `cancelDispatch` (and the Dispatch box's **Cancel dispatch** while one is live) forgets the
+  block, closes its Rex pane (`rex block close`), drops the dispatch record and puts the task back in To do. A second
+  dispatch of the same task is refused while one is live.
+- The agents' tools `workbench__task__dispatch` and `workbench__task__cancel`; `read` answers the task's dispatch
+  record (agent, template, phase, blocked kind, message, times).
+- The card says what a blocked or failed dispatch waits for, and the task's sheet shows its phase and message.
+- `rex` is looked for at every call: `REX_BIN_DIR` when set, then `PATH`, then the copy inside the Rex app — a Pi
+  server started outside a Rex terminal finds it without `PATH` changes.
+- `rex.ts`: the program status snapshot (`block call … program_status`), the event stream (`events --all --json`),
+  `block close` and `session kill`.
+
+## [0.3.0]
+
+### Added
+
+- Dispatch settings on the Task board: a **Settings** button at the top right opens the board's dispatch templates — each
+  an agent CLI (Claude Code or Pi), the skills to invoke (such as `pstack:poteto-mode`) and an extra prompt — and which
+  one is the default. Templates and the default are kept on the board (the board value's version 2 and `workbench.task`
+  version 4: `templates` and `defaultTemplate` under Read, `saveDispatchTemplates` under Write); older boards migrate
+  their tasks and next number.
+- Dispatching a task: a task's sheet carries a Dispatch box with a dropdown of the templates (the default picked first),
+  an extra note for that dispatch alone, and **Dispatch**. `dispatchTask` builds the prompt (the template's skills as
+  slash triggers first, then the ticket's `#number title` and Markdown description, the template's extra prompt and the
+  note), runs the agent CLI with it (`claude --permission-mode default …` or `pi …`), and moves the task to In progress
+  with its dispatch record (agent, template, session, block, window, phase `starting`, times).
+- Reusing the Rex session of the project folder: a dispatch checks the sessions the board's earlier dispatches opened,
+  then Rex's other sessions, for a pane working in the same folder (`rex session ls`, `rex block ls`,
+  `com.superlogical.terminal.pwd`); when one works there it splits a pane below it instead of opening a new session,
+  and otherwise creates a session in the folder (`rex new --cwd <folder> -- <agent> …`).
+- The dispatch folder comes from the board project's nearest session defaults (the call may name `folder`).
+
 ## [0.2.0]
 
 ### Added

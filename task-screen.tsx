@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TASK_READ, TaskKind } from "./contract.ts";
+import { DispatchSettingsSheet } from "./dispatch-settings.tsx";
 import {
 	type BoardTask,
 	compareTasks,
@@ -66,6 +67,9 @@ const DEFAULT_DISPLAY: Display = {
 /** The sheet's id on the page's sheet stack. */
 const SHEET = "task-form";
 
+/** The dispatch settings sheet's id on the page's sheet stack. */
+const SETTINGS = "task-dispatch-settings";
+
 /** What the open sheet edits: a new task in a status, or a task already in the board. */
 type Editing =
 	| { readonly kind: "new"; readonly status: TaskStatus }
@@ -78,6 +82,8 @@ const FIELD_LABEL = { agent: "fieldAgent", tokens: "fieldTokens", updated: "fiel
 export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, typeof TASK_READ>) {
 	const { t } = useMessages(messages);
 	const tasks = held.data.tasks;
+	const templates = held.data.templates;
+	const defaultTemplate = held.data.defaultTemplate;
 	const write = held.can.write;
 	const sheet = useSheet();
 	const [mode, setMode] = useState<Mode>("board");
@@ -158,6 +164,16 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 							{t("newTask")}
 						</Button>
 					) : null}
+					{write !== undefined ? (
+						<Button
+							data-task-settings=""
+							hierarchy="tertiary"
+							iconStart={<SettingsIcon />}
+							onClick={() => sheet.open(SETTINGS)}
+						>
+							{t("settings")}
+						</Button>
+					) : null}
 				</div>
 			</header>
 
@@ -210,8 +226,25 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					{editing.kind === "new" ? (
 						<NewTaskForm onClose={sheet.close} status={editing.status} write={write} />
 					) : editingTask === undefined ? null : (
-						<TaskForm key={editingTask.number} onClose={sheet.close} task={editingTask} write={write} />
+						<TaskForm
+							key={editingTask.number}
+							defaultTemplate={defaultTemplate}
+							templates={templates}
+							onClose={sheet.close}
+							task={editingTask}
+							write={write}
+						/>
 					)}
+				</SheetFrame>
+			) : null}
+			{sheet.isOpen(SETTINGS) && write !== undefined ? (
+				<SheetFrame onClose={sheet.close} title={t("dispatchSettings")}>
+					<DispatchSettingsSheet
+						defaultTemplate={defaultTemplate}
+						templates={templates}
+						write={write}
+						onClose={sheet.close}
+					/>
 				</SheetFrame>
 			) : null}
 		</div>

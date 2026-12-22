@@ -1,0 +1,473 @@
+// The Rex side of a dispatch: the `rex` CLI read and written through `node:child_process` — the sessions Rex has,
+// the panes of one and where they work (a session already working in the project folder gets a new pane there),
+// opening the agent's pane (a new session when none works there), and following it afterwards: the program status
+// snapshot, the event stream, and ending a block or a session.
+
+import { execFile, spawn } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+
+/** How long one `rex` call may take, and the most it may print back. */
+const TIMEOUT_MS = 30_000;
+const MAX_BUFFER = 4 * 1024 * 1024;
+
+/** The longest label a pane takes: a task's `#number title`, cut when it is longer. */
+const LABEL_MAX = 120;
+
+/** A Rex session as `rex session ls` names it. */
+export interface RexSession {
+	readonly sessionId: string;
+	readonly label: string;
+}
+
+/** A pane of a session as `rex block ls` names it. */
+export interface RexBlock {
+	readonly blockId: string;
+	readonly windowId: string;
+}
+
+/** What opening an agent's pane answers. */
+export interface RexOpened {
+	readonly blockId: string;
+	readonly windowId: string;
+}
+
+/** A new session with a pane running the agent. */
+export interface RexNewInput {
+	readonly label: string;
+	readonly folder: string;
+	readonly argv: readonly string[];
+}
+
+/** A pane in an existing session: split below the anchor when there is one, else a new window. */
+export interface RexPaneInput extends RexNewInput {
+	readonly sessionId: string;
+	readonly anchorBlockId?: string;
+}
+
+/** One program status record as Rex stores it (OSC 7501; docs/rex-dispatch.md §1). */
+export interface RexStatusRecord {
+	readonly state: string;
+	readonly kind?: string;
+	readonly msg?: string;
+	readonly updated_at?: string;
+}
+
+/** What a running `rex events --all --json` tells: each event as parsed JSON, and its end when it stops by itself. */
+export interface RexEventsHandlers {
+	readonly onEvent: (event: unknown) => void;
+	/** The stream ended (the process exited or never started): a fixed text, never after `stop`. */
+	readonly onEnd?: (why: string) => void;
+}
+
+/** A running event stream: `stop` ends it, and nothing is told after. */
+export interface RexEvents {
+	stop(): void;
+}
+
+/** What the workbench asks of Rex; the tests answer it with a faux `rex` on `PATH` (or a stand-in). */
+export interface RexRunner {
+	listSessions(): Promise<RexSession[]>;
+	listBlocks(sessionId: string): Promise<RexBlock[]>;
+	/** The folder a terminal pane works in; none when Rex does not say. */
+	blockFolder(sessionId: string, blockId: string): Promise<string | undefined>;
+	createSession(input: RexNewInput): Promise<RexOpened & { readonly sessionId: string }>;
+	openPane(input: RexPaneInput): Promise<RexOpened>;
+	/** A block's program status records now (`program_status`); none when the block is gone. */
+	programStatus(sessionId: string, blockId: string): Promise<RexStatusRecord[]>;
+	/** Follows every event of the server (`rex events --all --json`); the stream runs until `stop`. */
+	events(handlers: RexEventsHandlers): RexEvents;
+	/** Closes a block, ending its program (`rex block close`). */
+	closeBlock(sessionId: string, blockId: string): Promise<void>;
+	/** Destroys a session and everything in it (`rex session kill`). */
+	killSession(sessionId: string): Promise<void>;
+}
+
+/** A `rex` call that failed: Rex is not installed, not running, or refused. */
+export class RexError extends Error {
+	override name = "RexError";
+}
+
+export interface RexCliOptions {
+	readonly command?: string;
+	readonly timeoutMs?: number;
+	readonly env?: NodeJS.ProcessEnv;
+}
+
+/** The Rex CLI, as Rex 1.0.1 measured for the workbench (docs/rex-dispatch.md §1). */
+export class RexCli implements RexRunner {
+	/** The command named outright; left out, `rex` is looked up where Rex puts it. */
+	readonly #command: string | undefined;
+	readonly #timeoutMs: number;
+	readonly #env: NodeJS.ProcessEnv | undefined;
+
+	constructor(options: RexCliOptions = {}) {
+		this.#command = options.command;
+		this.#timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
+		this.#env = options.env;
+	}
+
+	/** Where `rex` is for this call: the named command, or Rex's own place (looked up each time: a test moves PATH). */
+	#rex(): string {
+		return this.#command ?? resolveRex({ env: this.#env ?? process.env });
+	}
+
+	async listSessions(): Promise<RexSession[]> {
+		const payload = parseJson(await this.#cli(["session", "ls", "--json"]), "session ls");
+		const sessions = record(payload)?.sessions;
+		if (!Array.isArray(sessions)) return [];
+		const result: RexSession[] = [];
+		for (const item of sessions) {
+			const one = record(item);
+			const id = one === undefined ? undefined : stringField(one, "session_id");
+			if (id === undefined || id === "") continue;
+			result.push({ sessionId: id, label: stringField(one ?? {}, "label") ?? "" });
+		}
+		return result;
+	}
+
+	async listBlocks(sessionId: string): Promise<RexBlock[]> {
+		const payload = parseJson(await this.#cli(["block", "ls", "-s", sessionId, "--json"]), "block ls");
+		const blocks = Array.isArray(payload) ? payload : record(payload)?.blocks;
+		if (!Array.isArray(blocks)) return [];
+		const result: RexBlock[] = [];
+		for (const item of blocks) {
+			const one = record(item);
+			const id = one === undefined ? undefined : stringField(one, "block_id");
+			if (id === undefined || id === "") continue;
+			result.push({ blockId: id, windowId: stringField(one ?? {}, "window_id") ?? "" });
+		}
+		return result;
+	}
+
+	async blockFolder(sessionId: string, blockId: string): Promise<string | undefined> {
+		try {
+			const stdout = await this.#cli([
+				"block",
+				"call",
+				"-s",
+				sessionId,
+				"-b",
+				blockId,
+				"com.superlogical.terminal.pwd",
+			]);
+			return folderFromOutput(stdout);
+		} catch {
+			// Not a terminal pane, or the pane is gone: it just works nowhere we can read.
+			return undefined;
+		}
+	}
+
+	async createSession(input: RexNewInput): Promise<RexOpened & { readonly sessionId: string }> {
+		const stdout = await this.#cli([
+			"new",
+			labelOf(input.label),
+			"--cwd",
+			input.folder,
+			"--json",
+			"--",
+			...input.argv,
+		]);
+		const payload = parseJson(stdout, "new");
+		const value = record(payload);
+		const sessionId = value === undefined ? undefined : stringField(value, "session_id");
+		if (sessionId === undefined || sessionId === "") throw new RexError("rex new printed no session_id");
+		const firstWindow = arrayOf(record(value)?.initial_windows)[0];
+		const window = record(firstWindow);
+		let blockId = window === undefined ? undefined : firstString(window.block_ids);
+		const windowId = window === undefined ? "" : (stringField(window, "window_id") ?? "");
+		if (blockId === undefined) blockId = firstString(value?.block_ids);
+		if (blockId === undefined) blockId = (await this.listBlocks(sessionId))[0]?.blockId;
+		if (blockId === undefined) throw new RexError("rex new printed no block_id");
+		return { sessionId, blockId, windowId };
+	}
+
+	async openPane(input: RexPaneInput): Promise<RexOpened> {
+		const args =
+			input.anchorBlockId === undefined
+				? [
+						"run",
+						"-s",
+						input.sessionId,
+						"--cwd",
+						input.folder,
+						"--label",
+						labelOf(input.label),
+						"--focus=false",
+						"--json",
+						"--",
+						...input.argv,
+					]
+				: [
+						"split",
+						"-s",
+						input.sessionId,
+						"-b",
+						input.anchorBlockId,
+						"--split=below",
+						"--cwd",
+						input.folder,
+						"--label",
+						labelOf(input.label),
+						"--focus=false",
+						"--json",
+						"--",
+						...input.argv,
+					];
+		const payload = record(parseJson(await this.#cli(args), input.anchorBlockId === undefined ? "run" : "split"));
+		const blockId = payload === undefined ? undefined : firstString(payload.block_ids);
+		if (blockId === undefined) throw new RexError("rex printed no block_id");
+		return { blockId, windowId: payload === undefined ? "" : (stringField(payload, "window_id") ?? "") };
+	}
+
+	async programStatus(sessionId: string, blockId: string): Promise<RexStatusRecord[]> {
+		try {
+			const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "program_status"]);
+			const payload = record(parseJson(stdout, "block call program_status"));
+			const records = payload === undefined ? undefined : payload.records;
+			if (!Array.isArray(records)) return [];
+			const result: RexStatusRecord[] = [];
+			for (const item of records) {
+				const one = record(item);
+				const state = one === undefined ? undefined : stringField(one, "state");
+				if (one === undefined || state === undefined || state === "") continue;
+				const kind = stringField(one, "kind");
+				const msg = stringField(one, "msg");
+				const updatedAt = stringField(one, "updated_at");
+				result.push({
+					state,
+					...(kind === undefined ? {} : { kind }),
+					...(msg === undefined ? {} : { msg }),
+					...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
+				});
+			}
+			return result;
+		} catch (error) {
+			// A block gone, or a pane that is no terminal: no records to read.
+			if (error instanceof RexError && /not found/i.test(error.message)) return [];
+			throw error;
+		}
+	}
+
+	events(handlers: RexEventsHandlers): RexEvents {
+		const child = spawn(this.#rex(), ["events", "--all", "--json"], {
+			stdio: ["ignore", "pipe", "ignore"],
+			windowsHide: true,
+			...(this.#env === undefined ? {} : { env: this.#env }),
+		});
+		let stopped = false;
+		let ended = false;
+		const end = (why: string) => {
+			if (stopped || ended) return;
+			ended = true;
+			handlers.onEnd?.(why);
+		};
+		let buffer = "";
+		const eat = (chunk: Buffer) => {
+			buffer += chunk.toString("utf8");
+			let at = buffer.indexOf("\n");
+			while (at >= 0) {
+				const line = buffer.slice(0, at).trim();
+				buffer = buffer.slice(at + 1);
+				if (line !== "") {
+					try {
+						handlers.onEvent(JSON.parse(line));
+					} catch {
+						// A line that is not JSON: nothing of an event.
+					}
+				}
+				at = buffer.indexOf("\n");
+			}
+		};
+		child.stdout?.on("data", eat);
+		child.on("error", (error) => end(`rex could not start: ${describe(error)}`));
+		child.on("exit", (code, signal) => end(`rex events ended (${signal ?? `exit ${code ?? 0}`})`));
+		return {
+			stop: () => {
+				if (stopped) return;
+				stopped = true;
+				child.kill();
+			},
+		};
+	}
+
+	async closeBlock(sessionId: string, blockId: string): Promise<void> {
+		await this.#cli(["block", "close", "-s", sessionId, blockId]);
+	}
+
+	async killSession(sessionId: string): Promise<void> {
+		await this.#cli(["session", "kill", sessionId]);
+	}
+
+	async #cli(args: readonly string[]): Promise<string> {
+		try {
+			const result = await exec(this.#rex(), [...args], {
+				timeout: this.#timeoutMs,
+				maxBuffer: MAX_BUFFER,
+				encoding: "utf8",
+				...(this.#env === undefined ? {} : { env: this.#env }),
+			});
+			return result.stdout;
+		} catch (error) {
+			throw new RexError(`rex ${args.slice(0, 2).join(" ")} failed: ${describe(error)}`, { cause: error });
+		}
+	}
+}
+
+/**
+ * Where the `rex` CLI is, as the docs' PATH section tells it (rex/docs/automate/cli#path): the server's own directory
+ * is `REX_BIN_DIR` in a terminal Rex opens, and a terminal's startup files can push it off `PATH`; the Pi server is
+ * no Rex terminal, so neither is set for it and the app's copy is the fallback. The `rex` a call answers when none
+ * is found lets the spawn fail with Rex's own words.
+ */
+export function resolveRex(
+	options: { readonly env?: NodeJS.ProcessEnv; readonly exists?: (path: string) => boolean } = {},
+): string {
+	const env = options.env ?? process.env;
+	const exists = options.exists ?? isExecutable;
+	const dir = (env.REX_BIN_DIR ?? "").trim();
+	if (dir !== "") {
+		const candidate = join(dir, "rex");
+		if (exists(candidate)) return candidate;
+	}
+	for (const folder of (env.PATH ?? "").split(delimiter)) {
+		if (folder === "") continue;
+		const candidate = join(folder, "rex");
+		if (exists(candidate)) return candidate;
+	}
+	for (const candidate of appRexPaths(env)) if (exists(candidate)) return candidate;
+	return "rex";
+}
+
+/** The copies of `rex` the Rex app installs: its server's helpers inside the app bundle, in Applications and the home. */
+function appRexPaths(env: NodeJS.ProcessEnv): string[] {
+	const home = env.HOME ?? homedir();
+	const helper = "Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
+	return [join("/Applications", "Rex.app", helper), join(home, "Applications", "Rex.app", helper)];
+}
+
+/** Whether `path` is a file this user may run. */
+function isExecutable(path: string): boolean {
+	try {
+		accessSync(path, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** A pane label from a task's words: one line, cut to what Rex takes. */
+export function labelOf(label: string): string {
+	const line = label.replace(/\s+/g, " ").trim();
+	return line.length <= LABEL_MAX ? line : line.slice(0, LABEL_MAX).trimEnd();
+}
+
+/** A folder as paths compare: no trailing slash (the root keeps its own). */
+export function sameFolder(a: string, b: string): boolean {
+	return normalizeFolder(a) === normalizeFolder(b);
+}
+
+function normalizeFolder(path: string): string {
+	const trimmed = path.trim();
+	if (trimmed.length > 1 && trimmed.endsWith("/")) return trimmed.replace(/\/+$/, "") || "/";
+	return trimmed;
+}
+
+/** The working directory in what `com.superlogical.terminal.pwd` printed: plain text, a JSON string, or an object. */
+function folderFromOutput(stdout: string): string | undefined {
+	const text = stdout.trim();
+	if (text === "") return undefined;
+	let value: unknown = text;
+	try {
+		value = JSON.parse(text) as unknown;
+	} catch {
+		// Plain text: the path itself.
+	}
+	const path = pathIn(value);
+	return path === undefined ? undefined : normalizeFolder(path);
+}
+
+function pathIn(value: unknown): string | undefined {
+	if (typeof value === "string") return pathText(value);
+	const one = record(value);
+	if (one === undefined) {
+		if (Array.isArray(value)) {
+			for (const item of value) {
+				const found = pathIn(item);
+				if (found !== undefined) return found;
+			}
+		}
+		return undefined;
+	}
+	for (const key of ["pwd", "path", "cwd", "directory"]) {
+		const found = one[key];
+		if (typeof found === "string" && found.trim() !== "") return pathText(found);
+	}
+	for (const found of Object.values(one)) {
+		const path = pathIn(found);
+		if (path !== undefined) return path;
+	}
+	return undefined;
+}
+
+/** A path as it reads: a `file://` URL decoded, anything else as it is. */
+function pathText(text: string): string | undefined {
+	const trimmed = text.trim();
+	if (trimmed === "") return undefined;
+	if (trimmed.startsWith("file://")) {
+		try {
+			return fileURLToPath(trimmed);
+		} catch {
+			return undefined;
+		}
+	}
+	return trimmed;
+}
+
+function parseJson(stdout: string, command: string): unknown {
+	const text = stdout.trim();
+	try {
+		return JSON.parse(text) as unknown;
+	} catch (cause) {
+		throw new RexError(`rex ${command} printed invalid JSON: ${brief(text)}`, { cause });
+	}
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	return value as Record<string, unknown>;
+}
+
+function arrayOf(value: unknown): readonly unknown[] {
+	return Array.isArray(value) ? value : [];
+}
+
+function stringField(value: Record<string, unknown>, key: string): string | undefined {
+	const found = value[key];
+	return typeof found === "string" ? found : undefined;
+}
+
+function firstString(value: unknown): string | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const first = value[0];
+	return typeof first === "string" && first !== "" ? first : undefined;
+}
+
+function describe(error: unknown): string {
+	if (typeof error !== "object" || error === null) return String(error);
+	const fields = error as { message?: unknown; code?: unknown; stderr?: unknown; killed?: unknown };
+	const message = typeof fields.message === "string" ? fields.message : String(error);
+	const stderr = typeof fields.stderr === "string" ? fields.stderr.trim() : "";
+	if (fields.killed === true) return `${message} (timed out)`;
+	return stderr === "" ? brief(message) : brief(stderr);
+}
+
+function brief(text: string): string {
+	const single = text.replace(/\s+/g, " ").trim();
+	return single.length <= 300 ? single : `${single.slice(0, 297)}…`;
+}

@@ -17,7 +17,7 @@ import {
 import { useMessageText, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
-import { type Task, TaskKind } from "../contract.ts";
+import { type DispatchTemplate, type Task, TaskKind } from "../contract.ts";
 import { TaskPaneView } from "../task-pane.tsx";
 import workbenchWeb from "../web.tsx";
 import { transcriptStandIn } from "./session-parts.ts";
@@ -67,12 +67,20 @@ function Parts() {
 async function opened(at: { readonly thing?: boolean } = {}): Promise<PageStandIns> {
 	const tasks = standInValue<Task[]>([...TASKS]);
 	const nextNumber = standInValue<number>(TASKS.length + 1);
+	const templates = standInValue<DispatchTemplate[]>([]);
+	const defaultTemplate = standInValue<string>("");
 	const serve = [
 		standIn(TaskKind, ({ self }) => ({
 			tasks: () => tasks.watch(self),
 			nextNumber: () => nextNumber.watch(self),
+			templates: () => templates.watch(self),
+			defaultTemplate: () => defaultTemplate.watch(self),
 			addTask: async () => ({ number: nextNumber.value }),
 			updateTask: async () => null,
+			saveDispatchTemplates: async () => null,
+			dispatchTask: async () => ({ sessionId: "session:s", blockId: "block:b" }),
+			applyDispatch: async () => null,
+			cancelDispatch: async () => null,
 		})),
 	];
 	const place: StandInPlace = {

@@ -8,11 +8,30 @@
 import { MarkdownBlock, MarkdownRoot, useMarkdownBlocks } from "@earendil-works/elanor-markdown/react";
 import { Button, Dropdown, Field, Input, Stack, Text } from "@earendil-works/elanor-react";
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { ErrorLine, type ThingViewProps, useAction, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+import {
+	BoltIcon,
+	ErrorLine,
+	type ThingViewProps,
+	useAction,
+	useMessages,
+	usePopup,
+} from "@earendil-works/pi-roam/v1/web";
 import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { TASK_READ, TaskKind } from "./contract.ts";
-import { AGENT_MAX, type BoardTask, DESCRIPTION_MAX, TASK_STATUSES, type TaskStatus, TITLE_MAX } from "./domain.ts";
-import { STATUS_LABEL } from "./labels.ts";
+import { skillTrigger } from "./agents.ts";
+import type { DispatchTemplate, TASK_READ, TaskKind } from "./contract.ts";
+import {
+	AGENT_MAX,
+	agentCliLabel,
+	type BoardDispatch,
+	type BoardTask,
+	DESCRIPTION_MAX,
+	DISPATCH_NOTE_MAX,
+	isLivePhase,
+	TASK_STATUSES,
+	type TaskStatus,
+	TITLE_MAX,
+} from "./domain.ts";
+import { PHASE_LABEL, STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 
@@ -68,12 +87,18 @@ export function NewTaskForm({
 /** A task's own sheet: its fields, changed with Save for a writer, or shown plain to a reader. */
 export function TaskForm({
 	task,
+	templates,
+	defaultTemplate,
 	write,
 	onClose,
+	onDispatched,
 }: {
 	readonly task: BoardTask;
+	readonly templates: readonly DispatchTemplate[];
+	readonly defaultTemplate: string;
 	readonly write: TaskWrite | undefined;
 	readonly onClose: () => void;
+	readonly onDispatched?: () => void;
 }) {
 	const { t } = useMessages(messages);
 	return (
@@ -83,6 +108,17 @@ export function TaskForm({
 			marker="edit"
 			submitLabel={t("save")}
 			write={write}
+			dispatch={
+				write === undefined
+					? undefined
+					: {
+							number: task.number,
+							templates,
+							defaultTemplate,
+							run: task.dispatch,
+							onDispatched: onDispatched ?? onClose,
+						}
+			}
 			onClose={onClose}
 			onSubmit={(board, draft, ctx) =>
 				board.updateTask(
@@ -100,6 +136,16 @@ export function TaskForm({
 	);
 }
 
+/** What a task's sheet needs to draw its Dispatch box: the task's number, the templates, its dispatch and the end. */
+interface DispatchInfo {
+	readonly number: number;
+	readonly templates: readonly DispatchTemplate[];
+	readonly defaultTemplate: string;
+	/** Its dispatch now, when it has one: its phase, and what it waits for while blocked. */
+	readonly run?: BoardDispatch | undefined;
+	readonly onDispatched: () => void;
+}
+
 /** The form both sheets draw: Title and Description above a panel of Status and Agent, the actions at the end. */
 function TaskSheet({
 	initial,
@@ -107,6 +153,7 @@ function TaskSheet({
 	editable,
 	submitLabel,
 	write,
+	dispatch,
 	onSubmit,
 	onClose,
 }: {
@@ -115,6 +162,7 @@ function TaskSheet({
 	readonly editable: boolean;
 	readonly submitLabel: string;
 	readonly write: TaskWrite | undefined;
+	readonly dispatch?: DispatchInfo | undefined;
 	readonly onSubmit: (board: TaskWrite, draft: Draft, ctx: Context) => Promise<unknown>;
 	readonly onClose: () => void;
 }) {
@@ -188,6 +236,7 @@ function TaskSheet({
 					/>
 				</Field.Root>
 			</div>
+			{dispatch === undefined ? null : <DispatchBox dispatch={dispatch} write={write} />}
 			<div className={styles.formActions}>
 				<div className={styles.formError}>
 					<ErrorLine text={action.error} />
@@ -474,6 +523,159 @@ function StatusPick({
 						<Dropdown.List>
 							{options.map((option) => (
 								<Dropdown.Item data-task-status-option={option.value} key={option.value} value={option.value}>
+									<Dropdown.ItemText>{option.label}</Dropdown.ItemText>
+									<Dropdown.ItemIndicator />
+								</Dropdown.Item>
+							))}
+						</Dropdown.List>
+					</Dropdown.Popup>
+				</Dropdown.Positioner>
+			</Dropdown.Portal>
+		</Dropdown.Root>
+	);
+}
+
+/**
+ * The Dispatch box a task's sheet carries: the template to hand the task to (the default's picked first), words for
+ * this dispatch alone, and the button that opens the agent's pane in Rex and moves the task to progress.
+ */
+function DispatchBox({ dispatch, write }: { readonly dispatch: DispatchInfo; readonly write: TaskWrite | undefined }) {
+	const { t } = useMessages(messages);
+	const action = useAction(write);
+	const [picked, setPicked] = useState<string | undefined>(undefined);
+	const [note, setNote] = useState("");
+	const busy = action.pending;
+	const { number, templates, defaultTemplate, run: current, onDispatched } = dispatch;
+	const fallback = templates.find((template) => template.id === defaultTemplate)?.id ?? templates[0]?.id ?? "";
+	const chosen =
+		templates.find((template) => template.id === picked) ?? templates.find((template) => template.id === fallback);
+	// One dispatch at a time: a live one can only be cancelled from here, until its agent ends or it is cancelled.
+	const live = current !== undefined && isLivePhase(current.phase);
+	const start = async () => {
+		if (write === undefined || chosen === undefined) return;
+		const said = note.trim();
+		const result = await action.run((ctx) =>
+			write.dispatchTask({ number, template: chosen.id, ...(said === "" ? {} : { note: said }) }, ctx),
+		);
+		if (result.kind === "done") onDispatched();
+	};
+	const cancel = async () => {
+		if (write === undefined) return;
+		const result = await action.run((ctx) => write.cancelDispatch({ number }, ctx));
+		if (result.kind === "done") onDispatched();
+	};
+	return (
+		<div className={styles.dispatchBox} data-task-dispatch="">
+			<span className={styles.dispatchHead}>{t("dispatchSection")}</span>
+			{templates.length === 0 ? (
+				<Text className={styles.settingsHint} data-task-dispatch-empty="">
+					{t("dispatchNoTemplates")}
+				</Text>
+			) : (
+				<>
+					<div className={styles.formMeta}>
+						<Field.Root>
+							<Field.Label>{t("dispatchTemplateField")}</Field.Label>
+							<TemplatePick templates={templates} value={chosen?.id ?? ""} onPick={setPicked} />
+						</Field.Root>
+						<Field.Root>
+							<Field.Label>{t("dispatchNoteField")}</Field.Label>
+							<Input
+								aria-label={t("dispatchNoteField")}
+								data-task-dispatch-note=""
+								disabled={busy}
+								maxLength={DISPATCH_NOTE_MAX}
+								placeholder={t("dispatchNotePlaceholder")}
+								value={note}
+								onChange={(event) => setNote(event.currentTarget.value)}
+							/>
+						</Field.Root>
+					</div>
+					{chosen === undefined ? null : (
+						<span className={styles.dispatchHint} data-task-dispatch-summary="">
+							{[agentCliLabel(chosen.agent), chosen.skills.map(skillTrigger).join(" ")]
+								.filter((part) => part !== "")
+								.join(" · ")}
+						</span>
+					)}
+					{current === undefined ? null : (
+						<span className={styles.dispatchHint} data-task-dispatch-state={current.phase}>
+							{[t(PHASE_LABEL[current.phase]), current.message].filter((part) => part !== "").join(" · ")}
+						</span>
+					)}
+					<div className={styles.formActions}>
+						<div className={styles.formError}>
+							<ErrorLine text={action.error} />
+						</div>
+						{live ? (
+							<Button
+								data-task-dispatch-cancel=""
+								disabled={busy}
+								hierarchy="secondary"
+								pending={busy}
+								onClick={() => void cancel()}
+							>
+								{t("dispatchCancel")}
+							</Button>
+						) : (
+							<Button
+								data-task-dispatch-submit=""
+								disabled={busy || chosen === undefined}
+								hierarchy="secondary"
+								iconStart={<BoltIcon />}
+								pending={busy}
+								onClick={() => void start()}
+							>
+								{t("dispatchAction")}
+							</Button>
+						)}
+					</div>
+				</>
+			)}
+		</div>
+	);
+}
+
+/** The template picker: Elanor's dropdown over the board's dispatch templates, showing the picked one first. */
+function TemplatePick({
+	templates,
+	value,
+	onPick,
+}: {
+	readonly templates: readonly DispatchTemplate[];
+	readonly value: string;
+	readonly onPick: (templateId: string) => void;
+}) {
+	const { t } = useMessages(messages);
+	const popup = usePopup();
+	const options = templates.map((template) => ({
+		value: template.id,
+		label: template.name.trim() === "" ? t("untitledTemplate") : template.name.trim(),
+	}));
+	return (
+		<Dropdown.Root<string>
+			items={options}
+			open={popup.open}
+			onOpenChange={popup.onOpenChange}
+			value={value}
+			onValueChange={(next) => {
+				if (next !== null && next !== value) onPick(next);
+			}}
+		>
+			<Dropdown.Trigger aria-label={t("dispatchTemplateField")} data-task-dispatch-template="">
+				<Dropdown.Value />
+				<Dropdown.Icon />
+			</Dropdown.Trigger>
+			<Dropdown.Portal>
+				<Dropdown.Positioner>
+					<Dropdown.Popup>
+						<Dropdown.List>
+							{options.map((option) => (
+								<Dropdown.Item
+									data-task-dispatch-template-option={option.value}
+									key={option.value}
+									value={option.value}
+								>
 									<Dropdown.ItemText>{option.label}</Dropdown.ItemText>
 									<Dropdown.ItemIndicator />
 								</Dropdown.Item>

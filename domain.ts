@@ -7,10 +7,91 @@ export const TASK_STATUSES = ["todo", "in_progress", "in_review", "stuck", "pend
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** Where a dispatch is in its run: what its agent's program status folds to (docs/rex-dispatch.md §4). */
+export const DISPATCH_PHASES = ["starting", "working", "blocked", "done", "error"] as const;
+
+export type DispatchPhase = (typeof DISPATCH_PHASES)[number];
+
+/** Why a blocked agent waits: a permission prompt, a question, or a sign-in. */
+export const BLOCKED_KINDS = ["permission", "question", "auth"] as const;
+
+export type BlockedKind = (typeof BLOCKED_KINDS)[number];
+
+/** How long a working dispatch may go without a word before it counts as stalled, in ms (docs/rex-dispatch.md §2). */
+export const DISPATCH_STALL_MS = 10 * 60_000;
+
+/** Whether a dispatch in `phase` is still going: a second dispatch waits for this one to end. */
+export function isLivePhase(phase: DispatchPhase): boolean {
+	return phase === "starting" || phase === "working" || phase === "blocked";
+}
+
+/** The status a dispatch's phase moves its task to (docs/rex-dispatch.md §3). */
+export function statusForPhase(phase: DispatchPhase): TaskStatus {
+	switch (phase) {
+		case "starting":
+		case "working":
+			return "in_progress";
+		case "blocked":
+			return "pending";
+		case "done":
+			return "in_review";
+		case "error":
+			return "stuck";
+	}
+}
+
+/** The phase of a dispatch as a card reads it: what it is doing and, when blocked, what it waits for. */
+export interface BoardDispatch {
+	readonly agent: string;
+	readonly phase: DispatchPhase;
+	readonly blockedKind?: BlockedKind;
+	readonly message: string;
+	readonly lastEventAt: number;
+	readonly finishedAt: number;
+}
+
 /** How many characters a task's title, its agent and its description may keep: the board's bound and the form's. */
 export const TITLE_MAX = 200;
 export const AGENT_MAX = 200;
 export const DESCRIPTION_MAX = 20_000;
+
+/** How much a dispatch template and a dispatch keep: its id, name, agent, skills and extra prompt, and its count. */
+export const TEMPLATE_ID_MAX = 64;
+export const TEMPLATE_NAME_MAX = 120;
+export const TEMPLATE_PROMPT_MAX = 8000;
+export const TEMPLATE_SKILL_MAX = 120;
+export const TEMPLATE_SKILLS_MAX = 20;
+export const TEMPLATES_MAX = 40;
+export const DISPATCH_NOTE_MAX = 4000;
+export const DISPATCH_MESSAGE_MAX = 1000;
+export const FOLDER_MAX = 1000;
+
+/** The agent CLIs a dispatch template can run, as the template's picker offers them. */
+export const AGENT_CLIS = [
+	{ id: "claude", label: "Claude Code" },
+	{ id: "pi", label: "Pi" },
+] as const;
+
+/** The id of an agent CLI a template names (see `AGENT_CLIS`). */
+export type AgentCli = (typeof AGENT_CLIS)[number]["id"];
+
+/** The label of an agent CLI as people read it; an unknown id reads as itself. */
+export function agentCliLabel(id: string): string {
+	return AGENT_CLIS.find((cli) => cli.id === id)?.label ?? id;
+}
+
+/** The skills a template's field shows: comma separated, in the order kept. */
+export function formatSkills(skills: readonly string[]): string {
+	return skills.join(", ");
+}
+
+/** The skills a template's field holds: split on commas and lines, trimmed, the empty ones gone. */
+export function parseSkills(text: string): string[] {
+	return text
+		.split(/[,\n]/)
+		.map((skill) => skill.trim())
+		.filter((skill) => skill !== "");
+}
 
 /** What a task of the board is, for the rules below: its row and what it keeps. */
 export interface BoardTask {
@@ -23,6 +104,8 @@ export interface BoardTask {
 	readonly startedAt: number;
 	readonly createdAt: number;
 	readonly updatedAt: number;
+	/** Its dispatch, while its last run has one: the agent's phase and, blocked, what it waits for. */
+	readonly dispatch?: BoardDispatch | undefined;
 }
 
 /** A task's order: its number first, then its title, then nothing else. */

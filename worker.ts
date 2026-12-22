@@ -28,13 +28,29 @@ import {
 	type SessionObjects,
 	thingTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { type Task, TaskId, TaskKind, TaskStatusSchema } from "./contract.ts";
-import { AGENT_MAX, compareTasks, DESCRIPTION_MAX, matchesQuery, TITLE_MAX } from "./domain.ts";
+import {
+	BlockedKindSchema,
+	type Dispatch,
+	DispatchPhaseSchema,
+	type Task,
+	TaskId,
+	TaskKind,
+	TaskStatusSchema,
+} from "./contract.ts";
+import {
+	AGENT_MAX,
+	compareTasks,
+	DESCRIPTION_MAX,
+	DISPATCH_NOTE_MAX,
+	matchesQuery,
+	TEMPLATE_ID_MAX,
+	TITLE_MAX,
+} from "./domain.ts";
 
 /** The tools' one line in every request: the namespace `workbench__task` (`agentKind(TaskKind.name)`). */
 const TASKS_DESCRIPTION =
 	"Tasks: a task board (a project's, or the workspace's above you). When the person has settled what they want in " +
-	"this conversation, add it as a task: list, read, add and update its tasks.";
+	"this conversation, add it as a task: list, read, add, update and dispatch its tasks.";
 
 /** How to use the tools, on demand (`api("workbench__task")`): what a board is, and the ticket an `add` writes. */
 const TASKS_INSTRUCTIONS = [
@@ -53,6 +69,12 @@ const TASKS_INSTRUCTIONS = [
 		"Testing Decisions, Out of Scope, Further Notes; leave out a heading the conversation has nothing for.",
 	"Change a task as the work moves, with `update` and the task's number: only the fields given change. Moving a task " +
 		"to `in_progress` starts its run; moving it out stops it.",
+	"How a dispatched task runs: `dispatch` hands it to an agent CLI (Claude Code, Pi, …) in a Rex pane, built from " +
+		"the board's dispatch templates — pick one with `template`, or leave it out for the board's default — with an " +
+		"optional `note` for that run alone. Its status then follows what the agent reports: `in_progress` while it " +
+		"works, `pending` with the question or permission it waits for, `in_review` when it is done, `stuck` when it " +
+		"failed or went quiet. `read` shows the dispatch record (its phase and message); `cancel` ends a live " +
+		"dispatch and puts the task back in `todo`.",
 ].join("\n");
 
 /** Where a board's id comes from: the `task` parameter's description, as `api("workbench__task")` shows it. */
@@ -79,6 +101,17 @@ const SUMMARY_FIELDS = {
 /** A task as `list` answers it: its number, its words' summary and its times, no description. */
 const TaskSummary = obj(SUMMARY_FIELDS);
 
+/** A task's dispatch as `read` answers it: which agent CLI runs it, where in its run it is, and what it waits for. */
+const TaskDispatchRow = obj({
+	agent: described(str(), "The agent CLI it runs: claude, pi, …."),
+	template: described(str(), "The id of the dispatch template it was built from."),
+	phase: described(DispatchPhaseSchema, "Where it is: starting, working, blocked, done or error."),
+	blockedKind: opt(described(BlockedKindSchema, "Why it is blocked: permission, question or auth.")),
+	message: described(str(), "What it last said: the permission or question it waits for, or why it failed."),
+	lastEventAt: described(int({ min: 0 }), "When it last said anything (ms since the epoch)."),
+	finishedAt: described(int({ min: 0 }), "When it ended (ms since the epoch); 0 while it runs."),
+});
+
 /** A task as `read` answers it: the summary and the Markdown description, the ticket itself. */
 const TaskRow = obj({
 	number: SUMMARY_FIELDS.number,
@@ -90,13 +123,14 @@ const TaskRow = obj({
 	startedAt: SUMMARY_FIELDS.startedAt,
 	createdAt: SUMMARY_FIELDS.createdAt,
 	updatedAt: SUMMARY_FIELDS.updatedAt,
+	dispatch: opt(described(TaskDispatchRow, "Its dispatch, while its last run has one.")),
 });
 
 export default defineFacet((_host, self) => {
 	thingTools(self, TaskKind, {
 		description: TASKS_DESCRIPTION,
 		instructions: TASKS_INSTRUCTIONS,
-		tools: ({ here }) => [list(here), read(here), add(here), update(here)],
+		tools: ({ here }) => [list(here), read(here), add(here), update(here), dispatch(here), cancel(here)],
 	});
 });
 
@@ -125,6 +159,35 @@ async function boardOf(
 		`no task board comes down to this session: pass \`task\`, a board's id from ${agentTool(Workspace.name, "things")} ` +
 			'({ kind: "workbench__task" })',
 	);
+}
+
+/** A task's dispatch as `read` answers it: the fields the row declares, no more. */
+function dispatchRow(dispatch: Dispatch) {
+	return {
+		agent: dispatch.agent,
+		template: dispatch.template,
+		phase: dispatch.phase,
+		...(dispatch.blockedKind === undefined ? {} : { blockedKind: dispatch.blockedKind }),
+		message: dispatch.message,
+		lastEventAt: dispatch.lastEventAt,
+		finishedAt: dispatch.finishedAt,
+	};
+}
+
+/** A task as `read` answers it: the declared fields, its dispatch cut to the row's own. */
+function readRow(task: Task) {
+	return {
+		number: task.number,
+		title: task.title,
+		description: task.description,
+		status: task.status,
+		agent: task.agent,
+		tokens: task.tokens,
+		startedAt: task.startedAt,
+		createdAt: task.createdAt,
+		updatedAt: task.updatedAt,
+		...(task.dispatch === undefined ? {} : { dispatch: dispatchRow(task.dispatch) }),
+	};
 }
 
 /** A task as `list` answers it: the summary fields alone, no description. */
@@ -200,7 +263,7 @@ function read(here: SessionObjects["here"]) {
 					const found = open.tasks.value.find((one) => one.number === number);
 					if (found === undefined)
 						throw invalid("args", `no task #${number} on this board: list shows the tasks on it`);
-					return found;
+					return readRow(found);
 				}, context),
 			}),
 	});
@@ -262,6 +325,70 @@ function update(here: SessionObjects["here"]) {
 			await chord(async (ctx) => {
 				const board = await boardOf(here, task, ctx);
 				await (await getThingWith(TaskKind, board, "write", ctx)).updateTask(input, ctx);
+			}, context);
+			return answered({});
+		},
+	});
+}
+
+/** `dispatch`: a task handed to an agent CLI in a Rex pane, its status following what the agent reports. */
+function dispatch(here: SessionObjects["here"]) {
+	return defineTool({
+		name: "dispatch",
+		description:
+			"Dispatches one task of a task board to an agent CLI (Claude Code, Pi, …) in a Rex pane: `number` says which " +
+			"task, `template` picks one of the board's dispatch templates (left out, the board's default), `note` adds " +
+			"words for this dispatch alone. The task moves to `in_progress` with its dispatch record and its status then " +
+			"follows the agent: `pending` while it waits on a person, `in_review` when done, `stuck` when it failed. A " +
+			"task already dispatched is refused. Answers `{ sessionId, blockId }`, the pane it runs in. " +
+			BOARD,
+		parameters: obj({
+			task: opt(described(TaskId, BOARD_ARG)),
+			number: described(int({ min: 1 }), "The task's number on the board (`list` shows the tasks on it)."),
+			template: opt(
+				described(str({ max: TEMPLATE_ID_MAX }), "The dispatch template's id; left out, the board's default."),
+			),
+			note: opt(described(str({ max: DISPATCH_NOTE_MAX }), "Words for this dispatch alone, after the ticket.")),
+		}),
+		structuredOutputSchema: obj({
+			sessionId: described(str(), "The Rex session the agent runs in."),
+			blockId: described(str(), "The pane (block) the agent runs in."),
+		}),
+		execute: async ({ task, number, template, note }, _api, context) =>
+			answered({
+				...(await chord(async (ctx) => {
+					const board = await boardOf(here, task, ctx);
+					const write = await getThingWith(TaskKind, board, "write", ctx);
+					return write.dispatchTask(
+						{
+							number,
+							...(template === undefined ? {} : { template }),
+							...(note === undefined ? {} : { note }),
+						},
+						ctx,
+					);
+				}, context)),
+			}),
+	});
+}
+
+/** `cancel`: a live dispatch ended (its Rex pane closed) and its task put back in `todo`. */
+function cancel(here: SessionObjects["here"]) {
+	return defineTool({
+		name: "cancel",
+		description:
+			"Cancels the live dispatch of one task on a task board: `number` says which task. Its Rex pane is closed, " +
+			"its dispatch record dropped and the task put back in `todo`. Answers `{}`. " +
+			BOARD,
+		parameters: obj({
+			task: opt(described(TaskId, BOARD_ARG)),
+			number: described(int({ min: 1 }), "The task's number on the board (`list` shows the tasks on it)."),
+		}),
+		structuredOutputSchema: obj({}),
+		execute: async ({ task, number }, _api, context) => {
+			await chord(async (ctx) => {
+				const board = await boardOf(here, task, ctx);
+				await (await getThingWith(TaskKind, board, "write", ctx)).cancelDispatch({ number }, ctx);
 			}, context);
 			return answered({});
 		},

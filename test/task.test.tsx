@@ -17,7 +17,15 @@ import {
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
-import { Projects, type Task, TaskKind, TaskView } from "../contract.ts";
+import {
+	type Dispatch,
+	type DispatchPhase,
+	type DispatchTemplate,
+	Projects,
+	type Task,
+	TaskKind,
+	TaskView,
+} from "../contract.ts";
 import workbenchWeb from "../web.tsx";
 import { transcriptStandIn } from "./session-parts.ts";
 
@@ -68,6 +76,7 @@ function task(fields: Partial<Task> & Pick<Task, "number" | "title">): Task {
 		startedAt: fields.startedAt ?? 0,
 		createdAt: fields.createdAt ?? now,
 		updatedAt: fields.updatedAt ?? now,
+		...(fields.dispatch === undefined ? {} : { dispatch: fields.dispatch }),
 	};
 }
 
@@ -103,15 +112,44 @@ async function openedHold(things: readonly StandInThing[] = []): Promise<PageSta
 async function opened(
 	tasks: readonly Task[] = [],
 	ticks: readonly string[] = ["read", "write"],
+	preset: { readonly templates?: readonly DispatchTemplate[]; readonly defaultTemplate?: string } = {},
 ): Promise<PageStandIns> {
 	let current = [...tasks];
 	let next = Math.max(0, ...current.map((one) => one.number)) + 1;
 	const values = standInValue<Task[]>(current);
 	const nextNumber = standInValue<number>(next);
+	const templates = standInValue<DispatchTemplate[]>([...(preset.templates ?? [])]);
+	const defaultTemplate = standInValue<string>(preset.defaultTemplate ?? "");
 	const serve = [
 		standIn(TaskKind, ({ self }) => ({
 			tasks: () => values.watch(self),
 			nextNumber: () => nextNumber.watch(self),
+			templates: () => templates.watch(self),
+			defaultTemplate: () => defaultTemplate.watch(self),
+			saveDispatchTemplates: async (args: { templates: DispatchTemplate[]; defaultTemplate?: string }) => {
+				templates.set(args.templates);
+				defaultTemplate.set(args.defaultTemplate ?? defaultTemplate.value);
+				return null;
+			},
+			dispatchTask: async (args: { number: number; template?: string; note?: string }) => {
+				const at = Date.now();
+				current = current.map((one) =>
+					one.number !== args.number ? one : { ...one, status: "in_progress", startedAt: at, updatedAt: at },
+				);
+				values.set(current);
+				return { sessionId: "session:s", blockId: "block:b" };
+			},
+			applyDispatch: async () => null,
+			cancelDispatch: async (args: { number: number }) => {
+				const at = Date.now();
+				current = current.map((one) => {
+					if (one.number !== args.number) return one;
+					const { dispatch: _dropped, ...rest } = one;
+					return { ...rest, status: "todo", startedAt: 0, updatedAt: at };
+				});
+				values.set(current);
+				return null;
+			},
 			addTask: async (args: { title: string; status?: Task["status"]; agent?: string; description?: string }) => {
 				const at = Date.now();
 				const made: Task = {
@@ -585,5 +623,181 @@ it("writes the description in Markdown and reads it rendered as the lines end", 
 		return field;
 	});
 	assert.ok(again.value.startsWith("## Ship it"), again.value);
+	assert.deepEqual(on.errors, []);
+});
+
+it("saves the dispatch templates from Settings: agent CLI, skills, extra prompt and the default one", async () => {
+	const on = await opened([task({ number: 1, title: "test" })]);
+	const settings = await waitFor(() => {
+		const button = document.querySelector<HTMLButtonElement>("[data-task-settings]");
+		assert.ok(button, "the Settings button in the board's bar");
+		return button;
+	});
+	await on.user.click(settings);
+	const add = await waitFor(() => {
+		const button = document.querySelector<HTMLButtonElement>("[data-task-template-add]");
+		assert.ok(button, "Add template");
+		return button;
+	});
+	await on.user.click(add);
+	const name = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-template-name]");
+		assert.ok(field, "the new template's name field");
+		return field;
+	});
+	await on.user.type(name, "Pstack");
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-template-agent]")!);
+	await on.user.click(await on.screen.findByRole("option", { name: "Pi" }));
+	await on.user.type(
+		document.querySelector<HTMLInputElement>("[data-task-template-skills]")!,
+		"pstack:poteto-mode, tdd",
+	);
+	await on.user.type(document.querySelector<HTMLTextAreaElement>("[data-task-template-prompt]")!, "Run the tests.");
+	await on.user.click(document.querySelector<HTMLElement>("[data-task-template-default]")!);
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-settings-save]")!);
+	await waitFor(() => {
+		const saved = on.log.calls.find((call) => call.method === "saveDispatchTemplates");
+		assert.ok(saved, "the board's saveDispatchTemplates is called");
+		const args = saved.args as { templates: DispatchTemplate[]; defaultTemplate: string };
+		assert.equal(args.templates.length, 1);
+		assert.ok((args.templates[0]?.id ?? "") !== "", "the template keeps an id");
+		assert.equal(args.templates[0]?.name, "Pstack");
+		assert.equal(args.templates[0]?.agent, "pi");
+		assert.deepEqual(args.templates[0]?.skills, ["pstack:poteto-mode", "tdd"]);
+		assert.equal(args.templates[0]?.prompt, "Run the tests.");
+		assert.equal(args.defaultTemplate, args.templates[0]?.id);
+	});
+	await waitFor(() => assert.equal(document.querySelector("[data-task-template-add]"), null, "the sheet closes"));
+	assert.deepEqual(on.errors, []);
+});
+
+it("dispatches a task with the default template or one picked in the dropdown", async () => {
+	const templates: DispatchTemplate[] = [
+		{ id: "tpl-claude", name: "Claude default", agent: "claude", skills: ["pstack:poteto-mode"], prompt: "" },
+		{ id: "tpl-pi", name: "Pi only", agent: "pi", skills: [], prompt: "" },
+	];
+	const on = await opened([task({ number: 1, title: "test", status: "todo" })], ["read", "write"], {
+		templates,
+		defaultTemplate: "tpl-claude",
+	});
+	await on.user.click(
+		await waitFor(() => {
+			const card = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+			assert.ok(card);
+			return card;
+		}),
+	);
+	const pick = await waitFor(() => {
+		const trigger = document.querySelector<HTMLElement>("[data-task-dispatch-template]");
+		assert.ok(trigger, "the dispatch template's dropdown");
+		return trigger;
+	});
+	assert.ok(pick.textContent?.includes("Claude default"), "the default template is picked first");
+	const summary = document.querySelector("[data-task-dispatch-summary]")?.textContent ?? "";
+	assert.match(summary, /Claude Code/, summary);
+	assert.match(summary, /\/pstack:poteto-mode/, summary);
+
+	// Another template can be picked for this dispatch alone, with a note of its own.
+	await on.user.click(pick);
+	await on.user.click(await on.screen.findByRole("option", { name: "Pi only" }));
+	const note = document.querySelector<HTMLInputElement>("[data-task-dispatch-note]");
+	assert.ok(note, "the dispatch note");
+	await on.user.type(note, "Keep it short");
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-dispatch-submit]")!);
+	await waitFor(() => {
+		const dispatched = on.log.calls.find((call) => call.method === "dispatchTask");
+		assert.ok(dispatched, "the board's dispatchTask is called");
+		assert.deepEqual(dispatched.args, { number: 1, template: "tpl-pi", note: "Keep it short" });
+	});
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="in_progress"] [data-task-card="1"]')));
+	assert.deepEqual(on.errors, []);
+});
+
+it("tells a writer there are no dispatch templates until Settings adds one", async () => {
+	const on = await opened([task({ number: 1, title: "test" })]);
+	const card = await waitFor(() => {
+		const found = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+		assert.ok(found);
+		return found;
+	});
+	await on.user.click(card);
+	await waitFor(() => assert.ok(document.querySelector("[data-task-dispatch-empty]")));
+	assert.equal(document.querySelector("[data-task-dispatch-submit]"), null, "nothing to dispatch with");
+	assert.deepEqual(on.errors, []);
+});
+
+/** A dispatch record as the board keeps it, in `phase`, saying `message`. */
+function dispatched(
+	phase: DispatchPhase,
+	fields: { readonly blockedKind?: Dispatch["blockedKind"]; readonly message?: string } = {},
+): Dispatch {
+	return {
+		agent: "claude",
+		template: "tpl-claude",
+		sessionId: "session:s",
+		blockId: "block:b",
+		windowId: "window:w",
+		phase,
+		...(fields.blockedKind === undefined ? {} : { blockedKind: fields.blockedKind }),
+		message: fields.message ?? "",
+		dispatchedAt: 1_700_000_000_000,
+		lastEventAt: 1_700_000_001_000,
+		finishedAt: phase === "done" || phase === "error" ? 1_700_000_002_000 : 0,
+	};
+}
+
+it("shows what a blocked dispatch waits for on its card", async () => {
+	const blocked = task({
+		number: 2,
+		title: "Fix the board",
+		status: "pending",
+		dispatch: dispatched("blocked", {
+			blockedKind: "permission",
+			message: "approve Write: /work/app/hello.txt",
+		}),
+	});
+	const on = await opened([blocked]);
+	const note = await waitFor(() => {
+		const found = document.querySelector('[data-task-card="2"] [data-task-dispatch-said="blocked"]');
+		assert.ok(found, "the card says what the agent waits for");
+		return found;
+	});
+	assert.equal(note.textContent, "approve Write: /work/app/hello.txt");
+	assert.deepEqual(on.errors, []);
+});
+
+it("cancels a live dispatch from the task's sheet and puts the task back in todo", async () => {
+	const templates: DispatchTemplate[] = [
+		{ id: "tpl-claude", name: "Claude default", agent: "claude", skills: [], prompt: "" },
+	];
+	const live = task({
+		number: 1,
+		title: "Keep the board in step",
+		status: "in_progress",
+		startedAt: Date.now() - 5_000,
+		dispatch: dispatched("working"),
+	});
+	const on = await opened([live], ["read", "write"], { templates, defaultTemplate: "tpl-claude" });
+	await on.user.click(
+		await waitFor(() => {
+			const card = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+			assert.ok(card);
+			return card;
+		}),
+	);
+	const cancel = await waitFor(() => {
+		const found = document.querySelector<HTMLButtonElement>("[data-task-dispatch-cancel]");
+		assert.ok(found, "a live dispatch offers Cancel");
+		return found;
+	});
+	assert.equal(document.querySelector("[data-task-dispatch-submit]"), null, "no second dispatch while it runs");
+	assert.match(document.querySelector("[data-task-dispatch-state]")?.textContent ?? "", /Working/);
+	await on.user.click(cancel);
+	await waitFor(() => {
+		const cancelled = on.log.calls.find((call) => call.method === "cancelDispatch");
+		assert.ok(cancelled, "the board's cancelDispatch is called");
+		assert.deepEqual(cancelled.args, { number: 1 });
+	});
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="todo"] [data-task-card="1"]')));
 	assert.deepEqual(on.errors, []);
 });

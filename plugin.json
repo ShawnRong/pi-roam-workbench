@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "workbench",
-	"version": "0.2.0",
+	"version": "0.4.0",
 	"title": "Workbench",
 	"description": "My development workflow workbench: a Task board in every project, its row at the top of the project in the rail."
 }
