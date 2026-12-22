@@ -1,7 +1,8 @@
 // The board's small drawn parts: the status icon and badge, the agent mark, a card and a list row. Each reads its
-// task and the current time; a press opens the task's sheet.
+// task and the current time; a press opens the task's sheet, and a card a writer drags carries its task to a column.
 
 import { SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import type { DragEvent } from "react";
 import { ageOf, type BoardTask, formatElapsed, formatTokens, isRunning, type TaskStatus } from "./domain.ts";
 import { STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
@@ -92,24 +93,37 @@ export function AgeText({ at, now }: { readonly at: number; readonly now: number
 	return <>{t("daysAgo", age.n)}</>;
 }
 
+/** What dragging a card takes: the drag's start and end, and whether this card is the one being dragged. */
+export interface CardDrag {
+	readonly dragging: boolean;
+	readonly onStart: (event: DragEvent<HTMLButtonElement>) => void;
+	readonly onEnd: () => void;
+}
+
 /** A task's card on the board: its number and agent above, its title, its status, its tokens and its age below. */
 export function TaskCard({
 	task,
 	now,
 	fields,
 	onOpen,
+	drag,
 }: {
 	readonly task: BoardTask;
 	readonly now: number;
 	readonly fields: ShownFields;
 	readonly onOpen: (task: BoardTask) => void;
+	readonly drag: CardDrag | undefined;
 }) {
 	return (
 		<button
 			className={styles.card}
 			data-task-card={task.number}
 			data-task-card-status={task.status}
+			data-task-dragging={drag?.dragging === true ? "" : undefined}
+			draggable={drag === undefined ? undefined : true}
 			onClick={() => onOpen(task)}
+			onDragEnd={drag?.onEnd}
+			onDragStart={drag?.onStart}
 			type="button"
 		>
 			<span className={styles.cardTop}>

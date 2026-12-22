@@ -1,6 +1,7 @@
-// The task board on the page: its kind's look and view, and the page hold that keeps one Task thing in every project
-// below Pi. A thing kind with a view of its own is its level's content in the coding rail (target §20), drawn at the
-// top of the level, before its sessions, so each project shows its "Task" row there.
+// The task board on the page: its kind's look and view, the page hold that keeps one Task thing in every project
+// below Pi, and the Task pane a session's "+" menu offers. A thing kind with a view of its own is its level's content in
+// the coding rail (target §20), drawn at the top of the level, before its sessions, so each project shows its "Task"
+// row there; the pane shows the same board in a session's area, beside its chat.
 
 import { defineFacet, PI_WORKSPACE, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
@@ -12,9 +13,12 @@ import {
 	useSelection,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
+import { SessionParts, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef } from "react";
 import { Projects, TASK_READ, TaskKind, TaskView } from "./contract.ts";
+import { TaskPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { TaskPaneView } from "./task-pane.tsx";
 import { TaskScreen } from "./task-screen.tsx";
 
 export default defineFacet((_host, self) => {
@@ -26,6 +30,17 @@ export default defineFacet((_host, self) => {
 		],
 	});
 	pageHold(self, KeepTasks);
+	self.contribute(SessionParts, [
+		sidePart({
+			token: TaskPane,
+			title: messages.message("taskPane"),
+			icon: TaskAltIcon,
+			component: TaskPaneView,
+			// Drawing it again drops the board's view (List, Board, Plan), its search and its Display: kept mounted while
+			// another view of the area shows.
+			keepMounted: true,
+		}),
+	]);
 	self.contribute(Translations, messages.translations);
 });
 

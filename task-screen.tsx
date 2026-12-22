@@ -1,21 +1,24 @@
 // The project's task board: its header (the title, List, Board and Plan, search, Display, New), the three panels, and
 // the sheet that adds or changes a task. The board lives in the project's Task thing, so every project keeps its own.
+// A card dragged to another column changes its status, as a writer's change of it in the task's own sheet would.
 
 import { Button, IconButton, Search, SegmentedControl, Switch } from "@earendil-works/elanor-react";
 import {
 	AddIcon,
 	ChevronRightIcon,
+	ErrorLine,
 	ExpandMoreIcon,
 	Popover,
 	SettingsIcon,
 	SheetFrame,
 	SmartToyIcon,
 	type ThingViewProps,
+	useAction,
 	useMessages,
 	usePopup,
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TASK_READ, TaskKind } from "./contract.ts";
 import {
 	type BoardTask,
@@ -31,7 +34,16 @@ import { STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 import { NewTaskForm, TaskForm, type TaskWrite } from "./task-form.tsx";
-import { AgeText, ALL_FIELDS, type ShownFields, StatusBadge, StatusIcon, TaskCard, TaskRow } from "./task-parts.tsx";
+import {
+	AgeText,
+	ALL_FIELDS,
+	type CardDrag,
+	type ShownFields,
+	StatusBadge,
+	StatusIcon,
+	TaskCard,
+	TaskRow,
+} from "./task-parts.tsx";
 
 /** How the board draws its tasks. */
 type Mode = "list" | "board" | "plan";
@@ -74,6 +86,7 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 	const [collapsed, setCollapsed] = useState<readonly TaskStatus[]>([]);
 	const [display, setDisplay] = useState<Display>(DEFAULT_DISPLAY);
 	const [editing, setEditing] = useState<Editing | null>(null);
+	const move = useAction(write);
 	const running = tasks.some(isRunning);
 	const now = useNow(running);
 
@@ -93,6 +106,12 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 		setCollapsed((before) =>
 			before.includes(status) ? before.filter((one) => one !== status) : [...before, status],
 		);
+	/** A card dropped on another column: its task moves to that status, the same status no move at all. */
+	const moveTask = (task: BoardTask, status: TaskStatus) => {
+		if (write === undefined || task.status === status) return;
+		// Overlapping writes: a second drag while the first is out still moves its task.
+		void move.overlap((ctx) => write.updateTask({ number: task.number, status }, ctx));
+	};
 
 	return (
 		<div className={styles.screen} data-task-screen={workspace}>
@@ -142,6 +161,8 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 				</div>
 			</header>
 
+			<ErrorLine text={move.error} />
+
 			{tasks.length === 0 ? (
 				<p className={styles.empty} data-task-empty="">
 					{t("empty")}
@@ -158,6 +179,7 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					tasks={searched}
 					write={write}
 					onAdd={openNew}
+					onMove={moveTask}
 					onOpen={openTask}
 				/>
 			) : mode === "list" ? (
@@ -207,7 +229,19 @@ function useNow(running: boolean): number {
 	return now;
 }
 
-/** The board's columns: one per visible status, each with its tasks, its count and a + for a writer. */
+/** The type a card's drag carries its task's number as: the board's own, so no other drag is taken for one. */
+const TASK_DRAG_TYPE = "application/x-workbench-task";
+
+/** What starting a card's drag puts on it: its task's number, and that the drag moves it. A drag needs data to start
+ * at all (Firefox starts none without), and the number is all the board reads. */
+function putTaskDrag(data: DataTransfer, task: BoardTask): void {
+	data.setData(TASK_DRAG_TYPE, String(task.number));
+	data.effectAllowed = "move";
+}
+
+/** The board's columns: one per visible status, each with its tasks, its count and a + for a writer. A writer
+ * drags a card onto another column to move its task there; no order inside a column is kept, so that is all a drop
+ * does, and a drop on the card's own column is no move at all. */
 function BoardPanel({
 	tasks,
 	counts,
@@ -216,6 +250,7 @@ function BoardPanel({
 	write,
 	onOpen,
 	onAdd,
+	onMove,
 }: {
 	readonly tasks: readonly BoardTask[];
 	readonly counts: Readonly<Record<TaskStatus, number>>;
@@ -224,16 +259,69 @@ function BoardPanel({
 	readonly write: TaskWrite | undefined;
 	readonly onOpen: (task: BoardTask) => void;
 	readonly onAdd: (status: TaskStatus) => void;
+	readonly onMove: (task: BoardTask, status: TaskStatus) => void;
 }) {
 	const { t } = useMessages(messages);
+	// The task the drag under way carries, and the column it is over (the drop target), both none between drags.
+	const [dragging, setDragging] = useState<number | null>(null);
+	const [drop, setDrop] = useState<TaskStatus | null>(null);
+	// How many parts of each column the drag is in: every part of a column it enters counts one (a card inside it
+	// too), so the column is the drop target while the pointer is anywhere in it and stops being one at nothing.
+	const inside = useRef<Record<TaskStatus, number>>({ todo: 0, in_progress: 0, in_review: 0, stuck: 0, pending: 0 });
+	const endDrag = () => {
+		setDragging(null);
+		setDrop(null);
+		for (const status of TASK_STATUSES) inside.current[status] = 0;
+	};
 	const visible = TASK_STATUSES.filter((status) => display.columns[status]);
+	const dragOf = (task: BoardTask): CardDrag | undefined =>
+		write === undefined
+			? undefined
+			: {
+					dragging: dragging === task.number,
+					onStart: (event) => {
+						setDragging(task.number);
+						putTaskDrag(event.dataTransfer, task);
+					},
+					onEnd: endDrag,
+				};
 	return (
 		<div className={styles.board} data-task-board="">
 			{visible.map((status) => {
 				const label = t(STATUS_LABEL[status]);
 				const columnTasks = tasksIn(tasks, status);
 				return (
-					<section aria-label={label} className={styles.column} data-task-column={status} key={status}>
+					<section
+						aria-label={label}
+						className={styles.column}
+						data-task-column={status}
+						data-task-drop={drop === status ? "" : undefined}
+						key={status}
+						onDragEnter={() => {
+							if (dragging === null) return;
+							inside.current[status] += 1;
+							setDrop(status);
+						}}
+						onDragLeave={() => {
+							if (dragging === null) return;
+							inside.current[status] = Math.max(0, inside.current[status] - 1);
+							if (inside.current[status] === 0) setDrop((current) => (current === status ? null : current));
+						}}
+						onDragOver={(event) => {
+							// Only the board's own card drags: anything else dragged over a column is left to the browser.
+							if (dragging === null) return;
+							event.preventDefault();
+							event.dataTransfer.dropEffect = "move";
+							setDrop(status);
+						}}
+						onDrop={(event) => {
+							if (dragging === null) return;
+							const task = tasks.find((one) => one.number === dragging);
+							event.preventDefault();
+							endDrag();
+							if (task !== undefined) onMove(task, status);
+						}}
+					>
 						<header className={styles.columnHead}>
 							<StatusIcon status={status} />
 							<span className={styles.columnLabel}>{label}</span>
@@ -256,7 +344,14 @@ function BoardPanel({
 						{columnTasks.length > 0 ? (
 							<div className={styles.cards}>
 								{columnTasks.map((task) => (
-									<TaskCard fields={display.fields} key={task.number} now={now} task={task} onOpen={onOpen} />
+									<TaskCard
+										drag={dragOf(task)}
+										fields={display.fields}
+										key={task.number}
+										now={now}
+										task={task}
+										onOpen={onOpen}
+									/>
 								))}
 							</div>
 						) : null}

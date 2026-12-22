@@ -17,7 +17,7 @@ import {
 	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { TASK_STATUSES } from "./domain.ts";
+import { AGENT_MAX, DESCRIPTION_MAX, TASK_STATUSES, TITLE_MAX } from "./domain.ts";
 import { messages } from "./messages.ts";
 import { workbenchPlugin } from "./plugin.ts";
 
@@ -27,10 +27,10 @@ export const TaskStatusSchema = oneOf(...TASK_STATUSES);
 /** What a task keeps, as its one row in the board's tasks: its number, its words and what its last run cost. */
 export const TaskSchema = obj({
 	number: int({ min: 1 }),
-	title: str({ max: 200 }),
+	title: str({ max: TITLE_MAX }),
 	status: TaskStatusSchema,
-	description: str({ max: 20_000 }),
-	agent: str({ max: 200 }),
+	description: str({ max: DESCRIPTION_MAX }),
+	agent: str({ max: AGENT_MAX }),
 	tokens: int({ min: 0 }),
 	startedAt: int({ min: 0 }),
 	createdAt: int({ min: 0 }),
@@ -77,10 +77,10 @@ export const TaskKind = TaskKindV1.evolve(
 			.addMethod(
 				"addTask",
 				obj({
-					title: str({ max: 200 }),
+					title: str({ max: TITLE_MAX }),
 					status: opt(TaskStatusSchema),
-					agent: opt(str({ max: 200 })),
-					description: opt(str({ max: 20_000 })),
+					agent: opt(str({ max: AGENT_MAX })),
+					description: opt(str({ max: DESCRIPTION_MAX })),
 				}),
 				nul(),
 			)
@@ -88,10 +88,10 @@ export const TaskKind = TaskKindV1.evolve(
 				"updateTask",
 				obj({
 					number: int({ min: 1 }),
-					title: opt(str({ max: 200 })),
+					title: opt(str({ max: TITLE_MAX })),
 					status: opt(TaskStatusSchema),
-					agent: opt(str({ max: 200 })),
-					description: opt(str({ max: 20_000 })),
+					agent: opt(str({ max: AGENT_MAX })),
+					description: opt(str({ max: DESCRIPTION_MAX })),
 				}),
 				nul(),
 			)

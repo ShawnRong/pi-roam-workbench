@@ -1,17 +1,34 @@
-// The task sheets: New task (its title, status, agent and description) and a task's own sheet (the same fields,
-// edited live). A form lives in the open sheet, so each opening starts clean; a save closes it once the write is in.
+// The task sheets: New task (its title, description, status and agent) and a task's own sheet (the same fields,
+// edited live), drawn by one form. A form lives in the open sheet, so each opening starts clean; a save closes it once
+// the write is in.
+//
+// The description is Markdown read in place, as Typora writes it: its blocks show rendered, and a block pressed opens
+// as its source to write; leaving it reads it rendered again. A reader sees it rendered with nothing to press.
 
-import { Button, Dropdown, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
+import { MarkdownBlock, MarkdownRoot, useMarkdownBlocks } from "@earendil-works/elanor-markdown/react";
+import { Button, Dropdown, Field, Input, Stack, Text } from "@earendil-works/elanor-react";
+import type { Context } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, type ThingViewProps, useAction, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
-import { useState } from "react";
+import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TASK_READ, TaskKind } from "./contract.ts";
-import { type BoardTask, TASK_STATUSES, type TaskStatus } from "./domain.ts";
+import { AGENT_MAX, type BoardTask, DESCRIPTION_MAX, TASK_STATUSES, type TaskStatus, TITLE_MAX } from "./domain.ts";
 import { STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 
 /** What a task board's writer is: the tick's methods, none for a reader. */
 export type TaskWrite = NonNullable<ThingViewProps<typeof TaskKind, typeof TASK_READ>["held"]["can"]["write"]>;
+
+/** A task as its sheet holds it while it is open: its four fields. */
+interface Draft {
+	readonly title: string;
+	readonly status: TaskStatus;
+	readonly agent: string;
+	readonly description: string;
+}
+
+/** Which sheet draws a task's fields: New task's (`data-task-new-…`) or a task's own (`data-task-edit-…`). */
+type Marker = "new" | "edit";
 
 /** New task: the fields a new task starts with, its status picked (a column's + names one). */
 export function NewTaskForm({
@@ -24,71 +41,27 @@ export function NewTaskForm({
 	readonly onClose: () => void;
 }) {
 	const { t } = useMessages(messages);
-	const action = useAction(write);
-	const [title, setTitle] = useState("");
-	const [status, setStatus] = useState<TaskStatus>(initialStatus);
-	const [agent, setAgent] = useState("");
-	const [description, setDescription] = useState("");
 	if (write === undefined) return null;
-	const create = async () => {
-		const asked = title.trim();
-		if (asked === "") return;
-		const result = await action.run((ctx) =>
-			write.addTask({ title: asked, status, agent: agent.trim(), description: description.trim() }, ctx),
-		);
-		if (result.kind === "done") onClose();
-	};
 	return (
-		<Stack gap="medium">
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("titleField")}</Text>
-				<Input
-					aria-label={t("titleField")}
-					data-task-new-title=""
-					disabled={action.pending}
-					placeholder={t("titlePlaceholder")}
-					value={title}
-					onChange={(event) => setTitle(event.currentTarget.value)}
-				/>
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("statusField")}</Text>
-				<StatusPick label={t("statusField")} marker="new" value={status} onPick={setStatus} />
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("agentField")}</Text>
-				<Input
-					aria-label={t("agentField")}
-					data-task-new-agent=""
-					disabled={action.pending}
-					placeholder={t("agentPlaceholder")}
-					value={agent}
-					onChange={(event) => setAgent(event.currentTarget.value)}
-				/>
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("descriptionField")}</Text>
-				<TextArea
-					aria-label={t("descriptionField")}
-					data-task-new-description=""
-					disabled={action.pending}
-					placeholder={t("descriptionPlaceholder")}
-					rows={4}
-					value={description}
-					onChange={(event) => setDescription(event.currentTarget.value)}
-				/>
-			</Stack>
-			<Button
-				data-task-new-submit=""
-				disabled={title.trim() === ""}
-				hierarchy="primary"
-				pending={action.pending}
-				onClick={() => void create()}
-			>
-				{t("create")}
-			</Button>
-			<ErrorLine text={action.error} />
-		</Stack>
+		<TaskSheet
+			editable
+			initial={{ title: "", status: initialStatus, agent: "", description: "" }}
+			marker="new"
+			submitLabel={t("create")}
+			write={write}
+			onClose={onClose}
+			onSubmit={(board, draft, ctx) =>
+				board.addTask(
+					{
+						title: draft.title,
+						status: draft.status,
+						agent: draft.agent,
+						description: draft.description,
+					},
+					ctx,
+				)
+			}
+		/>
 	);
 }
 
@@ -103,87 +76,366 @@ export function TaskForm({
 	readonly onClose: () => void;
 }) {
 	const { t } = useMessages(messages);
+	return (
+		<TaskSheet
+			editable={write !== undefined}
+			initial={{ title: task.title, status: task.status, agent: task.agent, description: task.description }}
+			marker="edit"
+			submitLabel={t("save")}
+			write={write}
+			onClose={onClose}
+			onSubmit={(board, draft, ctx) =>
+				board.updateTask(
+					{
+						number: task.number,
+						title: draft.title,
+						status: draft.status,
+						agent: draft.agent,
+						description: draft.description,
+					},
+					ctx,
+				)
+			}
+		/>
+	);
+}
+
+/** The form both sheets draw: Title and Description above a panel of Status and Agent, the actions at the end. */
+function TaskSheet({
+	initial,
+	marker,
+	editable,
+	submitLabel,
+	write,
+	onSubmit,
+	onClose,
+}: {
+	readonly initial: Draft;
+	readonly marker: Marker;
+	readonly editable: boolean;
+	readonly submitLabel: string;
+	readonly write: TaskWrite | undefined;
+	readonly onSubmit: (board: TaskWrite, draft: Draft, ctx: Context) => Promise<unknown>;
+	readonly onClose: () => void;
+}) {
+	const { t } = useMessages(messages);
 	const action = useAction(write);
-	const [title, setTitle] = useState(task.title);
-	const [status, setStatus] = useState<TaskStatus>(task.status);
-	const [agent, setAgent] = useState(task.agent);
-	const [description, setDescription] = useState(task.description);
-	const editable = write !== undefined;
-	const save = async () => {
+	const [title, setTitle] = useState(initial.title);
+	const [status, setStatus] = useState(initial.status);
+	const [agent, setAgent] = useState(initial.agent);
+	const [description, setDescription] = useState(initial.description);
+	const busy = action.pending;
+	const locked = !editable || busy;
+	// Each sheet's own marks, so a page test (and a reader of the DOM) tells the new task's fields from a task's own.
+	const titleData = marker === "new" ? { "data-task-new-title": "" } : { "data-task-edit-title": "" };
+	const agentData = marker === "new" ? { "data-task-new-agent": "" } : { "data-task-edit-agent": "" };
+	const descriptionData =
+		marker === "new" ? { "data-task-new-description": "" } : { "data-task-edit-description": "" };
+	const submitData = marker === "new" ? { "data-task-new-submit": "" } : { "data-task-save": "" };
+	const submit = async () => {
 		if (write === undefined) return;
 		const asked = title.trim();
 		if (asked === "") return;
-		const result = await action.run((ctx) =>
-			write.updateTask(
-				{
-					number: task.number,
-					title: asked,
-					status,
-					agent: agent.trim(),
-					description: description.trim(),
-				},
-				ctx,
-			),
-		);
+		const draft: Draft = {
+			title: asked,
+			status,
+			agent: agent.trim(),
+			description: description.trim(),
+		};
+		const result = await action.run((ctx) => onSubmit(write, draft, ctx));
 		if (result.kind === "done") onClose();
 	};
 	return (
-		<Stack gap="medium">
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("titleField")}</Text>
+		<Stack align="stretch" className={styles.form} gap="medium">
+			<Field.Root>
+				<Field.Label>{t("titleField")}</Field.Label>
 				<Input
 					aria-label={t("titleField")}
-					data-task-edit-title=""
-					disabled={!editable || action.pending}
+					disabled={locked}
+					maxLength={TITLE_MAX}
 					placeholder={t("titlePlaceholder")}
 					value={title}
+					{...titleData}
 					onChange={(event) => setTitle(event.currentTarget.value)}
 				/>
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("statusField")}</Text>
-				{editable ? (
-					<StatusPick label={t("statusField")} marker="edit" value={status} onPick={setStatus} />
-				) : (
-					<Text data-task-edit-status={task.status}>{t(STATUS_LABEL[task.status])}</Text>
-				)}
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("agentField")}</Text>
-				<Input
-					aria-label={t("agentField")}
-					data-task-edit-agent=""
-					disabled={!editable || action.pending}
-					placeholder={t("agentPlaceholder")}
-					value={agent}
-					onChange={(event) => setAgent(event.currentTarget.value)}
-				/>
-			</Stack>
-			<Stack gap="xSmall">
-				<Text className={styles.fieldLabel}>{t("descriptionField")}</Text>
-				<TextArea
-					aria-label={t("descriptionField")}
-					data-task-edit-description=""
-					disabled={!editable || action.pending}
-					placeholder={t("descriptionPlaceholder")}
-					rows={5}
-					value={description}
-					onChange={(event) => setDescription(event.currentTarget.value)}
-				/>
-			</Stack>
-			{editable ? (
-				<Button
-					data-task-save=""
-					disabled={title.trim() === ""}
-					hierarchy="primary"
-					pending={action.pending}
-					onClick={() => void save()}
-				>
-					{t("save")}
+			</Field.Root>
+			<DescriptionField
+				disabled={locked}
+				editable={editable}
+				inputProps={descriptionData}
+				value={description}
+				onChange={setDescription}
+			/>
+			<div className={styles.formMeta}>
+				<Field.Root>
+					<Field.Label>{t("statusField")}</Field.Label>
+					{editable ? (
+						<StatusPick label={t("statusField")} marker={marker} value={status} onPick={setStatus} />
+					) : (
+						<Text data-task-edit-status={status}>{t(STATUS_LABEL[status])}</Text>
+					)}
+				</Field.Root>
+				<Field.Root>
+					<Field.Label>{t("agentField")}</Field.Label>
+					<Input
+						aria-label={t("agentField")}
+						disabled={locked}
+						maxLength={AGENT_MAX}
+						placeholder={t("agentPlaceholder")}
+						value={agent}
+						{...agentData}
+						onChange={(event) => setAgent(event.currentTarget.value)}
+					/>
+				</Field.Root>
+			</div>
+			<div className={styles.formActions}>
+				<div className={styles.formError}>
+					<ErrorLine text={action.error} />
+				</div>
+				<Button data-task-cancel="" disabled={busy} hierarchy="tertiary" onClick={onClose}>
+					{t(editable ? "cancel" : "close")}
 				</Button>
-			) : null}
-			<ErrorLine text={action.error} />
+				{editable ? (
+					<Button
+						disabled={title.trim() === ""}
+						hierarchy="primary"
+						pending={busy}
+						{...submitData}
+						onClick={() => void submit()}
+					>
+						{submitLabel}
+					</Button>
+				) : null}
+			</div>
 		</Stack>
+	);
+}
+
+/** The description: Markdown read rendered, a block of it pressed open as its source, and the count under it. */
+function DescriptionField({
+	value,
+	editable,
+	disabled,
+	inputProps,
+	onChange,
+}: {
+	readonly value: string;
+	readonly editable: boolean;
+	readonly disabled: boolean;
+	readonly inputProps: { readonly [K in `data-task-${Marker}-description`]?: string };
+	readonly onChange: (next: string) => void;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<Field.Root>
+			<Field.Label>{t("descriptionField")}</Field.Label>
+			<div className={styles.markdownBox} data-task-editable={editable ? "" : undefined}>
+				<MarkdownRoot breaks>
+					<DescriptionBlocks
+						disabled={disabled}
+						editable={editable}
+						inputProps={inputProps}
+						value={value}
+						onChange={onChange}
+					/>
+				</MarkdownRoot>
+				{editable ? (
+					<div className={styles.markdownFoot}>
+						<span className={styles.markdownCount} data-task-description-count="">
+							{t("descriptionCount", value.length, DESCRIPTION_MAX)}
+						</span>
+					</div>
+				) : null}
+			</div>
+		</Field.Root>
+	);
+}
+
+/** Where the block being written sits in the text: from its first character to where its source ends. */
+interface Written {
+	readonly start: number;
+	readonly end: number;
+}
+
+/**
+ * What the description shows: the text above the block being written and below it read rendered, the block itself as
+ * its source. A line finished with Enter reads rendered at once (the caret waits on the line under it), so writing
+ * one reads as one writes; a press on a block opens that block, and leaving it (or Escape) reads the rest rendered.
+ */
+function DescriptionBlocks({
+	value,
+	editable,
+	disabled,
+	inputProps,
+	onChange,
+}: {
+	readonly value: string;
+	readonly editable: boolean;
+	readonly disabled: boolean;
+	readonly inputProps: { readonly [K in `data-task-${Marker}-description`]?: string };
+	readonly onChange: (next: string) => void;
+}) {
+	const { t } = useMessages(messages);
+	const [written, setWritten] = useState<Written | null>(null);
+	const body = useRef<HTMLDivElement>(null);
+	/** Opens the last block (an empty line at the end while there is none): what is written goes on from there. */
+	const writeAtEnd = () => {
+		const blocks = [...(body.current?.querySelectorAll<HTMLElement>("[data-task-md-start]") ?? [])];
+		const last = blocks.at(-1) ?? null;
+		setWritten(
+			last === null
+				? { start: value.length, end: value.length }
+				: { start: Number(last.dataset.taskMdStart), end: Number(last.dataset.taskMdEnd) },
+		);
+	};
+	/**
+	 * A press on a block opens that block, its source taking the caret (`preventDefault`: the press leaves the focus to
+	 * the source, so the block opened before does not read itself rendered first). A press on the empty space ends the
+	 * writing where a block was written, and writes at the end where the description was read.
+	 */
+	const pressWriting = (event: MouseEvent<HTMLDivElement>) => {
+		if (!editable || disabled) return;
+		const pressed = event.target instanceof HTMLElement ? event.target : null;
+		if (pressed === null || pressed.closest("textarea") !== null) return;
+		const hit = pressed.closest<HTMLElement>("[data-task-md-start]");
+		if (hit === null) {
+			if (written !== null) return;
+			event.preventDefault();
+			writeAtEnd();
+			return;
+		}
+		event.preventDefault();
+		setWritten({ start: Number(hit.dataset.taskMdStart), end: Number(hit.dataset.taskMdEnd) });
+	};
+	const openWithKey = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (!editable || disabled || written !== null) return;
+		if (event.key !== "Enter" && event.key !== " ") return;
+		event.preventDefault();
+		writeAtEnd();
+	};
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: the description reads rendered Markdown blocks, a block opening as its own textarea; the field is no plain <textarea>.
+		<div
+			aria-label={t("descriptionField")}
+			aria-multiline
+			aria-readonly={editable ? undefined : true}
+			className={styles.markdownBody}
+			data-task-description=""
+			ref={body}
+			role="textbox"
+			tabIndex={editable && !disabled ? 0 : undefined}
+			onKeyDown={editable ? openWithKey : undefined}
+			onMouseDown={editable ? pressWriting : undefined}
+		>
+			{written === null ? (
+				value.trim() === "" ? (
+					<p className={styles.markdownEmpty} data-task-description-empty="">
+						{t("descriptionPlaceholder")}
+					</p>
+				) : (
+					<RenderedBlocks from={0} text={value} />
+				)
+			) : (
+				<>
+					<RenderedBlocks from={0} text={value.slice(0, written.start)} />
+					<SourceField
+						disabled={disabled}
+						inputProps={inputProps}
+						key={written.start}
+						label={t("descriptionField")}
+						text={value.slice(written.start, written.end)}
+						onChange={(text, atEnd) => {
+							onChange(`${value.slice(0, written.start)}${text}${value.slice(written.end)}`);
+							// Each line Enter ends reads rendered at once: only the line the caret is on stays its source.
+							const cut = atEnd ? text.lastIndexOf("\n") : -1;
+							setWritten({
+								start: cut === -1 ? written.start : written.start + cut + 1,
+								end: written.start + text.length,
+							});
+						}}
+						onDone={() => setWritten(null)}
+						onEscape={() => {
+							setWritten(null);
+							body.current?.focus();
+						}}
+					/>
+					<RenderedBlocks from={written.end} text={value.slice(written.end)} />
+				</>
+			)}
+		</div>
+	);
+}
+
+/** A piece of the description read rendered: its blocks, each carrying where it sits in the whole text. */
+function RenderedBlocks({ text, from }: { readonly text: string; readonly from: number }) {
+	const { settled, open } = useMarkdownBlocks(text);
+	const blocks = useMemo(() => [...settled, ...open], [settled, open]);
+	return (
+		<>
+			{blocks.map((block) => (
+				<div
+					className={styles.markdownBlock}
+					data-task-md-end={from + block.start + block.source.length}
+					data-task-md-start={from + block.start}
+					key={from + block.start}
+				>
+					<MarkdownBlock block={block} />
+				</div>
+			))}
+		</>
+	);
+}
+
+/**
+ * The block being written: its source, in its place in the read text. It takes the caret at its end when it opens
+ * (each block its own, by its key), so what was there before is where writing goes on from.
+ */
+function SourceField({
+	text,
+	disabled,
+	inputProps,
+	label,
+	onChange,
+	onDone,
+	onEscape,
+}: {
+	readonly text: string;
+	readonly disabled: boolean;
+	readonly inputProps: { readonly [K in `data-task-${Marker}-description`]?: string };
+	readonly label: string;
+	readonly onChange: (next: string, atEnd: boolean) => void;
+	readonly onDone: () => void;
+	readonly onEscape: () => void;
+}) {
+	const field = useRef<HTMLTextAreaElement>(null);
+	useLayoutEffect(() => {
+		const element = field.current;
+		if (element === null) return;
+		element.focus();
+		element.setSelectionRange(element.value.length, element.value.length);
+	}, []);
+	return (
+		<textarea
+			aria-label={label}
+			className={styles.markdownSource}
+			data-task-writing=""
+			disabled={disabled}
+			maxLength={DESCRIPTION_MAX}
+			ref={field}
+			rows={Math.max(1, text.split("\n").length)}
+			value={text}
+			{...inputProps}
+			onBlur={onDone}
+			onChange={(event) => {
+				const { value, selectionStart } = event.currentTarget;
+				onChange(value, selectionStart === value.length);
+			}}
+			onKeyDown={(event) => {
+				if (event.key !== "Escape") return;
+				event.preventDefault();
+				onEscape();
+			}}
+		/>
 	);
 }
 
@@ -195,7 +447,7 @@ function StatusPick({
 	onPick,
 }: {
 	readonly label: string;
-	readonly marker: string;
+	readonly marker: Marker;
 	readonly value: TaskStatus;
 	readonly onPick: (value: TaskStatus) => void;
 }) {

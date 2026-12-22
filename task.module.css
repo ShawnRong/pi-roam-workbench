@@ -200,9 +200,9 @@
 	white-space: nowrap;
 }
 
-/* The board. */
+/* The board: its columns fill its height, so an empty one is as wide a place to drop a card as a full one. */
 .board {
-	align-items: flex-start;
+	align-items: stretch;
 	display: flex;
 	flex: 1;
 	gap: var(--semantic-dimension-space-gap-small);
@@ -222,6 +222,15 @@
 	gap: var(--semantic-dimension-space-gap-small);
 	min-inline-size: 15rem;
 	padding: var(--semantic-dimension-space-padding-small);
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+/* The column a card dragged over would drop into. */
+.column[data-task-drop] {
+	background: var(--semantic-color-background-fill-secondary-information);
+	border-color: var(--semantic-color-border-information);
 }
 
 .columnHead {
@@ -262,6 +271,19 @@
 
 .card:hover {
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+/* A card a writer drags: the pointer says it can be picked up, and the one in hand fades while it is carried. */
+.card[draggable="true"] {
+	cursor: grab;
+}
+
+.card[draggable="true"]:active {
+	cursor: grabbing;
+}
+
+.card[data-task-dragging] {
+	opacity: var(--semantic-number-opacity-dragging);
 }
 
 .cardTop {
@@ -490,9 +512,117 @@
 	font: var(--semantic-typography-ui-primary);
 }
 
-.fieldLabel {
+/* The task sheets: the form's fields, the Markdown description and the actions under them. */
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+.formMeta {
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-medium);
+	grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+.formActions {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.formError {
+	display: flex;
+	flex: 1 1 6rem;
+	min-inline-size: 0;
+}
+
+/* The description's box: its Markdown read block by block, a block's source while it is written, and the count. */
+.markdownBox {
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	display: flex;
+	flex-direction: column;
+	min-inline-size: 0;
+	overflow: hidden;
+}
+
+.markdownBox:focus-within {
+	border-color: var(--semantic-color-focus-ring);
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.markdownBody {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-flow-small);
+	inline-size: 100%;
+	min-block-size: 8rem;
+	padding-block: var(--semantic-dimension-space-padding-small);
+	padding-inline: var(--semantic-dimension-space-padding-medium);
+}
+
+.markdownBody:focus-visible {
+	outline: none;
+}
+
+/* A writer presses a block to write it; a reader has nothing to press. */
+.markdownBox[data-task-editable] .markdownBody {
+	cursor: text;
+}
+
+.markdownBlock {
+	border-radius: var(--semantic-dimension-radius-small);
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+
+/* The block being written: its source, in the text's own face and place. */
+.markdownSource {
+	background: transparent;
+	border: 0;
+	box-sizing: border-box;
+	color: inherit;
+	display: block;
+	field-sizing: content;
+	font: inherit;
+	inline-size: 100%;
+	margin: 0;
+	min-block-size: 1.5em;
+	outline: none;
+	padding: 0;
+	resize: none;
+}
+
+.markdownEmpty {
 	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-label);
+	font: var(--semantic-typography-ui-secondary);
+	margin: 0;
+}
+
+.markdownFoot {
+	align-items: center;
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	color: var(--semantic-color-text-secondary);
+	display: flex;
+	font: var(--semantic-typography-ui-tertiary);
+	justify-content: flex-end;
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+}
+
+.markdownCount {
+	flex: none;
+	font-variant-numeric: tabular-nums;
 }
 
 .card:focus-visible,

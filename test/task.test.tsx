@@ -1,6 +1,7 @@
 // The task board on page stand-ins (`/v1/testing/page`): the page's hold walks the projects below Pi (the
 // `Projects` selection) and, for a project without a Task thing, makes one there; the Task view draws the project's
-// tasks as a board, a list and a plan, searches them, adds and edits them. Run with `pnpm run test:page`.
+// tasks as a board, a list and a plan, searches them, adds and edits them, and moves a card dropped on another
+// column. Run with `pnpm run test:page`.
 
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
@@ -15,9 +16,10 @@ import {
 	standInValue,
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { Projects, type Task, TaskKind, TaskView } from "../contract.ts";
 import workbenchWeb from "../web.tsx";
+import { transcriptStandIn } from "./session-parts.ts";
 
 const pi = ids.workspace("pi");
 const project = ids.workspace("p1");
@@ -35,6 +37,22 @@ afterEach(() => {
 /** The page: what its address shows, drawn by the page host. */
 function Page() {
 	return <PageView current page={usePageView()} />;
+}
+
+/** A drag's data as a browser hands it to the page (jsdom has neither it nor a drag): what was put on it, by type. */
+function dragData(): DataTransfer {
+	const carried = new Map<string, string>();
+	return {
+		dropEffect: "none",
+		effectAllowed: "all",
+		getData: (type: string) => carried.get(type) ?? "",
+		setData: (type: string, value: string) => {
+			carried.set(type, value);
+		},
+		get types() {
+			return [...carried.keys()];
+		},
+	} as unknown as DataTransfer;
 }
 
 /** A task as the board keeps it, with everything the screenshots show. */
@@ -69,7 +87,10 @@ async function openedHold(things: readonly StandInThing[] = []): Promise<PageSta
 			workspaceKinds: [Project],
 			selections: [{ selection: Projects, workspace: pi, rows: [project] }],
 			builtIns: ["things"],
-			facets: [{ name: "workbench", facet: workbenchWeb }],
+			facets: [
+				{ name: "transcript", facet: transcriptStandIn },
+				{ name: "workbench", facet: workbenchWeb },
+			],
 			address: "/",
 		},
 		context,
@@ -163,7 +184,10 @@ async function opened(
 			selections: [{ selection: Projects, workspace: pi, rows: [project] }],
 			serve,
 			builtIns: ["things"],
-			facets: [{ name: "workbench", facet: workbenchWeb }],
+			facets: [
+				{ name: "transcript", facet: transcriptStandIn },
+				{ name: "workbench", facet: workbenchWeb },
+			],
 			address: targetPath(
 				[pi, project],
 				{ kind: "thing", workspace: project, thing: board },
@@ -355,6 +379,69 @@ it("adds a task from New and from a column's +, and the board shows it", async (
 	assert.deepEqual(on.errors, []);
 });
 
+it("moves a card to the column it is dropped on, and no other drag moves anything", async () => {
+	const on = await opened([task({ number: 1, title: "test", status: "todo" })]);
+	const card = await waitFor(() => {
+		const found = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+		assert.ok(found, "the task's card");
+		return found;
+	});
+	assert.equal(card.getAttribute("draggable"), "true", "a writer's card can be dragged");
+	const review = document.querySelector<HTMLElement>('[data-task-column="in_review"]')!;
+
+	// A drag that no card of the board started is the browser's own: the column takes no part in it.
+	const foreign = dragData();
+	fireEvent.dragEnter(review, { dataTransfer: foreign });
+	fireEvent.dragOver(review, { dataTransfer: foreign });
+	fireEvent.drop(review, { dataTransfer: foreign });
+	assert.equal(review.hasAttribute("data-task-drop"), false, "no drop target for another drag");
+	await new Promise((settle) => setTimeout(settle, 20));
+	assert.equal(on.log.calls.filter((call) => call.method === "updateTask").length, 0, "and no write");
+
+	// Picked up, the card fades; dragged into a column, that column is the place it would drop.
+	const dataTransfer = dragData();
+	fireEvent.dragStart(card, { dataTransfer });
+	await waitFor(() => assert.ok(card.hasAttribute("data-task-dragging"), "the card in hand fades"));
+	fireEvent.dragEnter(review, { dataTransfer });
+	fireEvent.dragOver(review, { dataTransfer });
+	await waitFor(() => assert.ok(review.hasAttribute("data-task-drop"), "the column under the drag marks itself"));
+
+	// Over a part of the column (the drag enters and leaves the part, as a browser's does) the column still is.
+	const head = review.querySelector<HTMLElement>('[data-task-column-add="in_review"]')!;
+	fireEvent.dragEnter(head, { dataTransfer });
+	fireEvent.dragLeave(review, { dataTransfer });
+	assert.ok(review.hasAttribute("data-task-drop"), "still the drop target over a part of the column");
+	// Carried out of the column, the mark goes; back in, it returns.
+	fireEvent.dragLeave(head, { dataTransfer });
+	await waitFor(() => assert.equal(review.hasAttribute("data-task-drop"), false));
+	fireEvent.dragEnter(review, { dataTransfer });
+	fireEvent.dragOver(review, { dataTransfer });
+	await waitFor(() => assert.ok(review.hasAttribute("data-task-drop")));
+
+	// Dropped, the task moves: only its status is written.
+	fireEvent.drop(review, { dataTransfer });
+	await waitFor(() => {
+		const update = on.log.calls.find((call) => call.method === "updateTask");
+		assert.ok(update, "the board's updateTask is called");
+		assert.deepEqual(update.args, { number: 1, status: "in_review" });
+	});
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="in_review"] [data-task-card="1"]')));
+	assert.equal(document.querySelector('[data-task-column="todo"] [data-task-card="1"]'), null);
+	await waitFor(() => assert.equal(review.hasAttribute("data-task-drop"), false, "the drag is over"));
+
+	// Dropped back on the column it is already in, nothing is written.
+	const again = document.querySelector<HTMLButtonElement>('[data-task-column="in_review"] [data-task-card="1"]')!;
+	const own = dragData();
+	fireEvent.dragStart(again, { dataTransfer: own });
+	fireEvent.dragEnter(review, { dataTransfer: own });
+	fireEvent.dragOver(review, { dataTransfer: own });
+	fireEvent.drop(review, { dataTransfer: own });
+	await waitFor(() => assert.equal(again.hasAttribute("data-task-dragging"), false));
+	assert.equal(on.log.calls.filter((call) => call.method === "updateTask").length, 1, "no second write");
+	assert.ok(document.querySelector('[data-task-column="in_review"] [data-task-card="1"]'));
+	assert.deepEqual(on.errors, []);
+});
+
 it("opens a task's sheet, changes its title and status and saves it", async () => {
 	const on = await opened([task({ number: 1, title: "test", status: "todo" })]);
 	await on.user.click(
@@ -399,6 +486,11 @@ it("shows a Viewer the tasks plain: no New, no + and no Save", async () => {
 	await on.screen.findByRole("button", { name: "List" });
 	assert.equal(document.querySelector("[data-task-new]"), null);
 	assert.equal(document.querySelector("[data-task-column-add]"), null);
+	assert.equal(
+		document.querySelector('[data-task-card="1"]')?.getAttribute("draggable"),
+		null,
+		"a reader drags no card",
+	);
 	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-card="1"]')!);
 	const title = await waitFor(() => {
 		const field = document.querySelector<HTMLInputElement>("[data-task-edit-title]");
@@ -441,5 +533,57 @@ it("plans every status as a stage, and Display turns columns and fields on and o
 
 	await on.user.click(document.querySelector<HTMLElement>('[data-task-display-field="tokens"]')!);
 	await waitFor(() => assert.equal(document.querySelector("[data-task-tokens]"), null));
+	assert.deepEqual(on.errors, []);
+});
+
+it("writes the description in Markdown and reads it rendered as the lines end", async () => {
+	const on = await opened();
+	await on.user.click(await on.screen.findByRole("button", { name: "New" }));
+	// Nothing written yet: a placeholder that opens the description for writing.
+	const description = document.querySelector<HTMLElement>("[data-task-description]");
+	assert.ok(description, "the description's box");
+	await on.user.click(description);
+	const source = await waitFor(() => {
+		const field = document.querySelector<HTMLTextAreaElement>("[data-task-new-description]");
+		assert.ok(field, "the description's source");
+		return field;
+	});
+	const written = "## Ship it\n- one\n- two";
+	await on.user.type(source, written);
+	assert.equal(
+		document.querySelector("[data-task-description-count]")?.textContent?.trim(),
+		`${written.length.toLocaleString("en-US")} / 20,000`,
+	);
+	// Each line Enter ended already reads rendered; the line the caret is on stays its source.
+	assert.equal(document.querySelector("[data-task-description] h2")?.textContent, "Ship it");
+	assert.deepEqual(
+		[...document.querySelectorAll("[data-task-description] li")].map((item) => item.textContent),
+		["one"],
+	);
+	assert.equal(document.querySelector<HTMLTextAreaElement>("[data-task-new-description]")?.value, "- two");
+
+	// Leaving the source reads the rest rendered: a heading and a list, and no box to type in.
+	await on.user.click(document.querySelector<HTMLInputElement>("[data-task-new-title]")!);
+	const heading = await waitFor(() => {
+		const one = document.querySelector("[data-task-description] h2");
+		assert.ok(one, "the description reads rendered");
+		return one;
+	});
+	assert.deepEqual(
+		[...document.querySelectorAll("[data-task-description] li")].map((item) => item.textContent),
+		["one", "two"],
+	);
+	assert.equal(document.querySelector("[data-task-new-description]"), null);
+
+	// A block pressed opens as its source again, with the text it kept.
+	const block = heading.closest<HTMLElement>("[data-task-md-start]");
+	assert.ok(block, "the heading's block");
+	await on.user.click(block);
+	const again = await waitFor(() => {
+		const field = document.querySelector<HTMLTextAreaElement>("[data-task-new-description]");
+		assert.ok(field, "the block opened again");
+		return field;
+	});
+	assert.ok(again.value.startsWith("## Ship it"), again.value);
 	assert.deepEqual(on.errors, []);
 });

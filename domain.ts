@@ -7,6 +7,11 @@ export const TASK_STATUSES = ["todo", "in_progress", "in_review", "stuck", "pend
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+/** How many characters a task's title, its agent and its description may keep: the board's bound and the form's. */
+export const TITLE_MAX = 200;
+export const AGENT_MAX = 200;
+export const DESCRIPTION_MAX = 20_000;
+
 /** What a task of the board is, for the rules below: its row and what it keeps. */
 export interface BoardTask {
 	readonly number: number;
