@@ -1,0 +1,182 @@
+// The board's small drawn parts: the status icon and badge, the agent mark, a card and a list row. Each reads its
+// task and the current time; a press opens the task's sheet.
+
+import { SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { ageOf, type BoardTask, formatElapsed, formatTokens, isRunning, type TaskStatus } from "./domain.ts";
+import { STATUS_LABEL } from "./labels.ts";
+import { messages } from "./messages.ts";
+import styles from "./task.module.css";
+
+/** What a card or a row shows of its task besides its title, status and time. */
+export interface ShownFields {
+	readonly agent: boolean;
+	readonly tokens: boolean;
+	readonly updated: boolean;
+}
+
+/** The board's default shown fields: everything a card can show. */
+export const ALL_FIELDS: ShownFields = { agent: true, tokens: true, updated: true };
+
+/** A status's mark: a dotted ring before work, a running ring in progress, a clock in review, a warning when stuck. */
+export function StatusIcon({ status }: { readonly status: TaskStatus }) {
+	return (
+		<span className={styles.statusIcon} data-task-status-icon={status}>
+			<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 16 16" width="14">
+				{status === "todo" || status === "pending" ? (
+					<circle
+						cx="8"
+						cy="8"
+						r="5.8"
+						stroke="currentColor"
+						strokeDasharray="2 2.6"
+						strokeLinecap="round"
+						strokeWidth="1.6"
+					/>
+				) : status === "in_progress" ? (
+					<>
+						<circle cx="8" cy="8" opacity="0.25" r="5.8" stroke="currentColor" strokeWidth="1.8" />
+						<path d="M8 2.2A5.8 5.8 0 0 1 13.8 8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+					</>
+				) : status === "in_review" ? (
+					<>
+						<circle cx="8" cy="8" fill="currentColor" r="6" />
+						<path
+							d="M8 4.6V8l2.2 1.4"
+							stroke="var(--semantic-color-background-canvas)"
+							strokeLinecap="round"
+							strokeWidth="1.5"
+						/>
+					</>
+				) : (
+					<>
+						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
+						<path d="M8 4.8v3.9M8 11.2h.01" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+					</>
+				)}
+			</svg>
+		</span>
+	);
+}
+
+/** A task's status pill: "Running 16s" while it runs, else its status's word. */
+export function StatusBadge({ task, now }: { readonly task: BoardTask; readonly now: number }) {
+	const { t } = useMessages(messages);
+	const text = isRunning(task) ? t("runningFor", formatElapsed(now - task.startedAt)) : t(STATUS_LABEL[task.status]);
+	return (
+		<span className={styles.badge} data-task-badge={task.status}>
+			{text}
+		</span>
+	);
+}
+
+/** Who works on a task: a small agent mark, and its name where the place is wide (a list row). */
+export function AgentMark({ agent, named = false }: { readonly agent: string; readonly named?: boolean }) {
+	if (agent === "") return null;
+	return (
+		<span className={styles.agent} data-task-agent={agent}>
+			<span aria-hidden="true" className={styles.agentIcon}>
+				<SmartToyIcon />
+			</span>
+			{named ? <span className={styles.agentName}>{agent}</span> : null}
+		</span>
+	);
+}
+
+/** How long ago a task changed, in words. */
+export function AgeText({ at, now }: { readonly at: number; readonly now: number }) {
+	const { t } = useMessages(messages);
+	const age = ageOf(at, now);
+	if (age.unit === "now") return <>{t("justNow")}</>;
+	if (age.unit === "minute") return <>{t("minutesAgo", age.n)}</>;
+	if (age.unit === "hour") return <>{t("hoursAgo", age.n)}</>;
+	return <>{t("daysAgo", age.n)}</>;
+}
+
+/** A task's card on the board: its number and agent above, its title, its status, its tokens and its age below. */
+export function TaskCard({
+	task,
+	now,
+	fields,
+	onOpen,
+}: {
+	readonly task: BoardTask;
+	readonly now: number;
+	readonly fields: ShownFields;
+	readonly onOpen: (task: BoardTask) => void;
+}) {
+	return (
+		<button
+			className={styles.card}
+			data-task-card={task.number}
+			data-task-card-status={task.status}
+			onClick={() => onOpen(task)}
+			type="button"
+		>
+			<span className={styles.cardTop}>
+				<span className={styles.number}>#{task.number}</span>
+				{fields.agent ? <AgentMark agent={task.agent} /> : null}
+			</span>
+			<span className={styles.cardTitle}>{task.title}</span>
+			<span className={styles.cardMarks}>
+				<StatusBadge now={now} task={task} />
+			</span>
+			{fields.tokens || fields.updated ? (
+				<span className={styles.cardFoot}>
+					{fields.tokens ? (
+						<span className={styles.tokens} data-task-tokens={task.tokens}>
+							{formatTokens(task.tokens)}
+						</span>
+					) : (
+						<span />
+					)}
+					{fields.updated ? (
+						<span className={styles.time} data-task-time="">
+							<AgeText at={task.updatedAt} now={now} />
+						</span>
+					) : null}
+				</span>
+			) : null}
+		</button>
+	);
+}
+
+/** A task's row in the list: its number and status mark before its title, its figures and agent at the end. */
+export function TaskRow({
+	task,
+	now,
+	fields,
+	onOpen,
+}: {
+	readonly task: BoardTask;
+	readonly now: number;
+	readonly fields: ShownFields;
+	readonly onOpen: (task: BoardTask) => void;
+}) {
+	return (
+		<button
+			className={styles.row}
+			data-task-row={task.number}
+			data-task-row-status={task.status}
+			onClick={() => onOpen(task)}
+			type="button"
+		>
+			<span className={styles.number}>#{task.number}</span>
+			<StatusIcon status={task.status} />
+			<span className={styles.rowTitle}>{task.title}</span>
+			<span className={styles.rowEnd}>
+				<StatusBadge now={now} task={task} />
+				{fields.tokens ? (
+					<span className={styles.tokens} data-task-tokens={task.tokens}>
+						{formatTokens(task.tokens)}
+					</span>
+				) : null}
+				{fields.agent ? <AgentMark agent={task.agent} named /> : null}
+				{fields.updated ? (
+					<span className={styles.time} data-task-time="">
+						<AgeText at={task.updatedAt} now={now} />
+					</span>
+				) : null}
+			</span>
+		</button>
+	);
+}

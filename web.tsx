@@ -2,49 +2,32 @@
 // below Pi. A thing kind with a view of its own is its level's content in the coding rail (target §20), drawn at the
 // top of the level, before its sessions, so each project shows its "Task" row there.
 
-import { Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, PI_WORKSPACE, Translations, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import {
 	pageHold,
 	TaskAltIcon,
-	type ThingViewProps,
 	thingPage,
 	useAction,
 	useMakeIn,
-	useMessages,
 	useSelection,
 	useThings,
-	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef } from "react";
-import { Projects, TaskKind, TaskView } from "./contract.ts";
+import { Projects, TASK_READ, TaskKind, TaskView } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { TaskScreen } from "./task-screen.tsx";
 
 export default defineFacet((_host, self) => {
 	thingPage(self, TaskKind, {
 		title: messages.message("taskKind"),
 		icon: TaskAltIcon,
-		views: [{ id: TaskView, title: messages.message("taskView"), area: "main", component: TaskScreen, read: [] }],
+		views: [
+			{ id: TaskView, title: messages.message("taskView"), area: "main", component: TaskScreen, read: TASK_READ },
+		],
 	});
 	pageHold(self, KeepTasks);
 	self.contribute(Translations, messages.translations);
 });
-
-/** What the task board reads of its project: its name. */
-const INFO = ["info"] as const;
-
-/** A project's task board: its project, and what the workbench will list here. */
-function TaskScreen({ workspace }: ThingViewProps<typeof TaskKind, []>) {
-	const { t } = useMessages(messages);
-	const place = useWorkspace(workspace, INFO);
-	const project = place.kind === "ready" ? place.held.data.info.name : "";
-	return (
-		<Stack data-task-screen={workspace} gap="small">
-			<Text>{project}</Text>
-			<Text data-task-empty="">{t("empty")}</Text>
-		</Stack>
-	);
-}
 
 /**
  * The page's hold: every project below Pi gets one `Task` thing, made for it once its things are read and it has none

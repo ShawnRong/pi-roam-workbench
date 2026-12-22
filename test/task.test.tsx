@@ -1,28 +1,62 @@
-// The task board on page stand-ins (`/v1/testing/page`): the page's hold walks the projects below Pi (the `Projects`
-// selection) and, for a project without a Task thing, makes one there — the row the coding rail draws at the top of
-// the project. Run with `npm run test:page`.
+// The task board on page stand-ins (`/v1/testing/page`): the page's hold walks the projects below Pi (the
+// `Projects` selection) and, for a project without a Task thing, makes one there; the Task view draws the project's
+// tasks as a board, a list and a plan, searches them, adds and edits them. Run with `pnpm run test:page`.
+
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { afterEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandInThing } from "@earendil-works/pi-roam/v1/testing/page";
+import { ids, targetPath } from "@earendil-works/pi-roam/v1/testing";
+import {
+	type PageStandIns,
+	pageStandIns,
+	type StandInThing,
+	standIn,
+	standInValue,
+} from "@earendil-works/pi-roam/v1/testing/page";
+import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
-import { Projects, TaskKind } from "../contract.ts";
+import { Projects, type Task, TaskKind, TaskView } from "../contract.ts";
 import workbenchWeb from "../web.tsx";
 
 const pi = ids.workspace("pi");
 const project = ids.workspace("p1");
-/** A Task thing already in the project, as an earlier visit (or another page) made it. */
-const task: StandInThing = { thing: ids.thing("t1", TaskKind), kind: TaskKind.name, name: "Task", ticks: ["read"] };
+/** The project's board thing: the Task the page's hold keeps in every project. */
+const board = ids.thing("board", TaskKind);
+/** A Task thing already in a project, as an earlier visit (or another page) made it. */
+const taskThing: StandInThing = { thing: board, kind: TaskKind.name, name: "Task", ticks: ["read", "write"] };
 
-let page: PageStandIns;
+let page: PageStandIns | undefined;
+afterEach(() => {
+	page?.close(context);
+	page = undefined;
+});
 
-/** Opens the page with the project below Pi holding `things`. */
-async function opened(things: readonly StandInThing[] = []): Promise<PageStandIns> {
+/** The page: what its address shows, drawn by the page host. */
+function Page() {
+	return <PageView current page={usePageView()} />;
+}
+
+/** A task as the board keeps it, with everything the screenshots show. */
+function task(fields: Partial<Task> & Pick<Task, "number" | "title">): Task {
+	const now = Date.now();
+	return {
+		number: fields.number,
+		title: fields.title,
+		status: fields.status ?? "todo",
+		description: fields.description ?? "",
+		agent: fields.agent ?? "",
+		tokens: fields.tokens ?? 0,
+		startedAt: fields.startedAt ?? 0,
+		createdAt: fields.createdAt ?? now,
+		updatedAt: fields.updatedAt ?? now,
+	};
+}
+
+/** Opens the page for the page hold's own test: Pi > a project with `things` and no Task view. */
+async function openedHold(things: readonly StandInThing[] = []): Promise<PageStandIns> {
 	const opened = await pageStandIns(
 		{
-			as: { person: ids.person("anna"), name: "Anna", owner: true },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -44,12 +78,107 @@ async function opened(things: readonly StandInThing[] = []): Promise<PageStandIn
 	return opened;
 }
 
-beforeEach(() => undefined);
-afterEach(() => page.close(context));
+/** Opens the page at the project's Task view over a board whose tasks are `tasks`. */
+async function opened(
+	tasks: readonly Task[] = [],
+	ticks: readonly string[] = ["read", "write"],
+): Promise<PageStandIns> {
+	let current = [...tasks];
+	let next = Math.max(0, ...current.map((one) => one.number)) + 1;
+	const values = standInValue<Task[]>(current);
+	const nextNumber = standInValue<number>(next);
+	const serve = [
+		standIn(TaskKind, ({ self }) => ({
+			tasks: () => values.watch(self),
+			nextNumber: () => nextNumber.watch(self),
+			addTask: async (args: { title: string; status?: Task["status"]; agent?: string; description?: string }) => {
+				const at = Date.now();
+				const made: Task = {
+					number: next,
+					title: args.title.trim(),
+					status: args.status ?? "todo",
+					description: args.description ?? "",
+					agent: (args.agent ?? "").trim(),
+					tokens: 0,
+					startedAt: args.status === "in_progress" ? at : 0,
+					createdAt: at,
+					updatedAt: at,
+				};
+				current = [...current, made];
+				next += 1;
+				values.set(current);
+				nextNumber.set(next);
+				return null;
+			},
+			updateTask: async (args: {
+				number: number;
+				title?: string;
+				status?: Task["status"];
+				agent?: string;
+				description?: string;
+			}) => {
+				const at = Date.now();
+				current = current.map((one) =>
+					one.number !== args.number
+						? one
+						: {
+								...one,
+								title: args.title === undefined ? one.title : args.title.trim(),
+								status: args.status ?? one.status,
+								agent: args.agent === undefined ? one.agent : args.agent.trim(),
+								description: args.description === undefined ? one.description : args.description.trim(),
+								startedAt:
+									(args.status ?? one.status) === "in_progress"
+										? one.status === "in_progress" && one.startedAt > 0
+											? one.startedAt
+											: at
+										: 0,
+								updatedAt: at,
+							},
+				);
+				values.set(current);
+				return null;
+			},
+		})),
+	];
+	page = await pageStandIns(
+		{
+			as: { person: ids.person("anna"), name: "Anna", owner: true },
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				children: [
+					{
+						workspace: project,
+						kind: Project.name,
+						name: "Pi Workbench",
+						makes: [TaskKind.name],
+						things: [{ ...taskThing, ticks }],
+					},
+				],
+			},
+			kinds: [TaskKind],
+			workspaceKinds: [Project],
+			selections: [{ selection: Projects, workspace: pi, rows: [project] }],
+			serve,
+			builtIns: ["things"],
+			facets: [{ name: "workbench", facet: workbenchWeb }],
+			address: targetPath(
+				[pi, project],
+				{ kind: "thing", workspace: project, thing: board },
+				{ kind: "view", view: TaskView },
+			),
+		},
+		context,
+	);
+	page.render(<Page />);
+	return page;
+}
 
 it("makes one Task thing in a project that has none", async () => {
-	page = await opened();
-	await waitFor(() => assert.ok(page.log.calls.length > 0, `a make: ${JSON.stringify(page.log.calls)}`));
+	page = await openedHold();
+	await waitFor(() => assert.ok(page!.log.calls.length > 0, `a make: ${JSON.stringify(page!.log.calls)}`));
 	const makes = page.log.calls.filter((call) => call.method === "makeThing");
 	assert.equal(makes.length, 1, "one make");
 	assert.deepEqual(makes[0]?.args, { kind: TaskKind.name, name: "Task", input: {} });
@@ -58,7 +187,7 @@ it("makes one Task thing in a project that has none", async () => {
 });
 
 it("makes none where the project already has its Task thing", async () => {
-	page = await opened([task]);
+	page = await openedHold([taskThing]);
 	// A make would be the first call the page makes: none comes.
 	await new Promise((settle) => setTimeout(settle, 50));
 	assert.deepEqual(
@@ -66,4 +195,251 @@ it("makes none where the project already has its Task thing", async () => {
 		[],
 	);
 	assert.deepEqual(page.errors, []);
+});
+
+it("draws the board: a column per status, cards with their number, title, run, tokens and age", async () => {
+	const now = Date.now();
+	const on = await opened([
+		task({
+			number: 1,
+			title: "test",
+			status: "in_progress",
+			agent: "Insighter",
+			tokens: 70_800,
+			startedAt: now - 16_000,
+			updatedAt: now,
+		}),
+		task({ number: 2, title: "Draft plan", status: "todo", updatedAt: now - 120_000 }),
+	]);
+	await waitFor(() => assert.equal(document.querySelectorAll("[data-task-column]").length, 5));
+	const columns = [...document.querySelectorAll("[data-task-column]")].map((column) =>
+		column.getAttribute("data-task-column"),
+	);
+	assert.deepEqual(columns, ["todo", "in_progress", "in_review", "stuck", "pending"]);
+	assert.equal(document.querySelector('[data-task-count="todo"]')?.textContent, "1");
+	assert.equal(document.querySelector('[data-task-count="in_progress"]')?.textContent, "1");
+	assert.equal(document.querySelector('[data-task-count="stuck"]')?.textContent, "0");
+
+	const progress = document.querySelector('[data-task-column="in_progress"]');
+	const card = progress?.querySelector('[data-task-card="1"]');
+	assert.ok(card, "the running task's card is in In progress");
+	const text = card.textContent ?? "";
+	assert.ok(text.includes("#1"), text);
+	assert.ok(text.includes("test"), text);
+	assert.match(text, /Running 1[67]s/, text);
+	assert.ok(text.includes("70.8k"), text);
+	assert.ok(text.includes("just now"), text);
+	assert.ok(card.querySelector("[data-task-agent]"), "its agent's mark");
+
+	const todo = document.querySelector('[data-task-column="todo"]');
+	const other = todo?.querySelector('[data-task-card="2"]');
+	assert.ok(other, "the todo task's card is in To do");
+	assert.ok(other.textContent?.includes("Draft plan"));
+	assert.ok(other.textContent?.includes("To do"));
+	assert.ok(other.textContent?.includes("2m ago"));
+	assert.deepEqual(on.errors, []);
+});
+
+it("switches to the list: filter chips with counts, a collapsible group and its row", async () => {
+	const now = Date.now();
+	const on = await opened([
+		task({
+			number: 1,
+			title: "test",
+			status: "in_progress",
+			agent: "Insighter",
+			tokens: 70_800,
+			startedAt: now - 16_000,
+			updatedAt: now,
+		}),
+	]);
+	await on.user.click(await on.screen.findByRole("button", { name: "List" }));
+
+	const all = document.querySelector('[data-task-filter="all"]');
+	assert.ok(all?.textContent?.includes("All"));
+	assert.ok(all?.textContent?.includes("1"));
+	const inProgress = document.querySelector('[data-task-filter="in_progress"]');
+	assert.ok(inProgress?.textContent?.includes("In progress"));
+	assert.ok(inProgress?.textContent?.includes("1"));
+	assert.equal(document.querySelector('[data-task-filter-count="in_review"]')?.textContent, "0");
+
+	const row = document.querySelector('[data-task-row="1"]');
+	assert.ok(row, "the task has a row");
+	const text = row.textContent ?? "";
+	assert.ok(text.includes("#1"));
+	assert.ok(text.includes("test"));
+	assert.match(text, /Running 1[67]s/);
+	assert.ok(text.includes("70.8k"));
+	assert.ok(text.includes("Insighter"));
+	assert.ok(text.includes("just now"));
+
+	// Collapsing the group hides its rows; expanding brings them back.
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-group-toggle="in_progress"]')!);
+	await waitFor(() => assert.equal(document.querySelector('[data-task-row="1"]'), null));
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-group-toggle="in_progress"]')!);
+	await waitFor(() => assert.ok(document.querySelector('[data-task-row="1"]')));
+
+	// Filtering by an empty status says there is no match.
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-filter="in_review"]')!);
+	await waitFor(() => assert.ok(document.querySelector("[data-task-no-matches]")));
+	assert.equal(document.querySelector('[data-task-row="1"]'), null);
+	assert.deepEqual(on.errors, []);
+});
+
+it("searches by number and title", async () => {
+	const on = await opened([
+		task({ number: 1, title: "test", status: "in_progress", startedAt: Date.now() - 5_000 }),
+		task({ number: 2, title: "Draft the plan" }),
+	]);
+	const search = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-search]");
+		assert.ok(field);
+		return field;
+	});
+	await on.user.type(search, "draft");
+	await waitFor(() => assert.ok(document.querySelector('[data-task-card="2"]')));
+	assert.equal(document.querySelector('[data-task-card="1"]'), null);
+	assert.equal(document.querySelector('[data-task-count="in_progress"]')?.textContent, "0");
+
+	await on.user.clear(search);
+	await on.user.type(search, "#1");
+	await waitFor(() => assert.ok(document.querySelector('[data-task-card="1"]')));
+	assert.equal(document.querySelector('[data-task-card="2"]'), null);
+
+	await on.user.clear(search);
+	await on.user.type(search, "nothing here");
+	await waitFor(() => assert.ok(document.querySelector("[data-task-no-matches]")));
+	assert.deepEqual(on.errors, []);
+});
+
+it("adds a task from New and from a column's +, and the board shows it", async () => {
+	const on = await opened();
+	await on.user.click(await on.screen.findByRole("button", { name: "New" }));
+	const title = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-new-title]");
+		assert.ok(field, "the sheet's title field");
+		return field;
+	});
+	await on.user.type(title, "Ship the board");
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-new-submit]")!);
+	await waitFor(() => {
+		const add = on.log.calls.find((call) => call.method === "addTask");
+		assert.ok(add, "the board's addTask is called");
+		assert.deepEqual(add.args, {
+			title: "Ship the board",
+			status: "todo",
+			agent: "",
+			description: "",
+		});
+	});
+	await waitFor(() => assert.ok(document.querySelector('[data-task-card="1"]')));
+	await waitFor(() => assert.equal(document.querySelector("[data-task-new-title]"), null));
+
+	// A column's + starts the sheet in that column's status.
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-column-add="stuck"]')!);
+	const second = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-new-title]");
+		assert.ok(field);
+		return field;
+	});
+	assert.ok(
+		(document.querySelector("[data-task-status-pick=new]")?.textContent ?? "").includes("Stuck"),
+		"the sheet starts in the column's status",
+	);
+	await on.user.type(second, "Blocked task");
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-new-submit]")!);
+	await waitFor(() => assert.equal(on.log.calls.filter((call) => call.method === "addTask").length, 2));
+	const adds = on.log.calls.filter((call) => call.method === "addTask");
+	assert.equal((adds[1]?.args as { status?: string }).status, "stuck");
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="stuck"] [data-task-card="2"]')));
+	assert.deepEqual(on.errors, []);
+});
+
+it("opens a task's sheet, changes its title and status and saves it", async () => {
+	const on = await opened([task({ number: 1, title: "test", status: "todo" })]);
+	await on.user.click(
+		await waitFor(() => {
+			const card = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+			assert.ok(card);
+			return card;
+		}),
+	);
+	const title = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-edit-title]");
+		assert.ok(field);
+		return field;
+	});
+	assert.equal(title.value, "test");
+	await on.user.clear(title);
+	await on.user.type(title, "renamed");
+
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-status-pick="edit"]')!);
+	await on.user.click(await on.screen.findByRole("option", { name: "Stuck" }));
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-save]")!);
+	await waitFor(() => {
+		const update = on.log.calls.find((call) => call.method === "updateTask");
+		assert.ok(update, "the board's updateTask is called");
+		assert.deepEqual(update.args, {
+			number: 1,
+			title: "renamed",
+			status: "stuck",
+			agent: "",
+			description: "",
+		});
+	});
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="stuck"] [data-task-card="1"]')));
+	assert.deepEqual(on.errors, []);
+});
+
+it("shows a Viewer the tasks plain: no New, no + and no Save", async () => {
+	const on = await opened(
+		[task({ number: 1, title: "test", status: "in_progress", startedAt: Date.now() - 3_000 })],
+		["read"],
+	);
+	await on.screen.findByRole("button", { name: "List" });
+	assert.equal(document.querySelector("[data-task-new]"), null);
+	assert.equal(document.querySelector("[data-task-column-add]"), null);
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-card="1"]')!);
+	const title = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-task-edit-title]");
+		assert.ok(field);
+		return field;
+	});
+	assert.equal(title.disabled, true);
+	assert.equal(document.querySelector("[data-task-save]"), null);
+	assert.deepEqual(on.errors, []);
+});
+
+it("plans every status as a stage, and Display turns columns and fields on and off", async () => {
+	const now = Date.now();
+	const on = await opened([
+		task({
+			number: 1,
+			title: "test",
+			status: "in_progress",
+			tokens: 70_800,
+			startedAt: now - 8_000,
+			updatedAt: now,
+		}),
+	]);
+	await on.user.click(await on.screen.findByRole("button", { name: "Plan" }));
+	await waitFor(() => assert.ok(document.querySelector("[data-task-plan]")));
+	assert.ok(document.querySelector('[data-task-plan-section="in_progress"] [data-task-plan-item="1"]'));
+
+	await on.user.click(await on.screen.findByRole("button", { name: "Board" }));
+	await on.user.click(await on.screen.findByRole("button", { name: "Display" }));
+	await on.user.click(
+		await waitFor(() => {
+			const toggle = document.querySelector<HTMLElement>('[data-task-display-column="in_progress"]');
+			assert.ok(toggle);
+			return toggle;
+		}),
+	);
+	await waitFor(() => assert.equal(document.querySelector('[data-task-column="in_progress"]'), null));
+	await on.user.click(document.querySelector<HTMLElement>('[data-task-display-column="in_progress"]')!);
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="in_progress"]')));
+
+	await on.user.click(document.querySelector<HTMLElement>('[data-task-display-field="tokens"]')!);
+	await waitFor(() => assert.equal(document.querySelector("[data-task-tokens]"), null));
+	assert.deepEqual(on.errors, []);
 });
