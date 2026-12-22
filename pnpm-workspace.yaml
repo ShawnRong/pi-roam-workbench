@@ -1,0 +1,20 @@
+# pnpm's settings for this plugin (pnpm 12 reads settings here, not from package.json).
+# nodeLinker: hoisted keeps `node_modules` flat as npm does, so the host packages Pi Roam provides at run time
+# (React, Elanor, the icon set) resolve for `tsc` without listing them as dependencies.
+nodeLinker: hoisted
+
+# The dependencies whose install scripts pnpm may run (esbuild's and protobufjs's postinstall).
+allowBuilds:
+  esbuild: true
+  protobufjs: true
+
+minimumReleaseAgeExclude:
+  - '@earendil-works/chord@1.11.0'
+  - '@earendil-works/pi-ai@1.11.0'
+  - '@earendil-works/pi-codemode@1.11.0'
+  - '@earendil-works/pi-durable@1.11.0'
+  - '@earendil-works/pi-env@1.11.0'
+  - '@earendil-works/pi-mcp@1.11.0'
+  - '@earendil-works/pi-roam@1.11.0'
+  - '@earendil-works/pi-schema@1.11.0'
+  - '@earendil-works/pi-telemetry@1.11.0'
