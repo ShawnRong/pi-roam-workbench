@@ -2,18 +2,18 @@
 // words to add after the ticket — and which one a dispatch picks when none is chosen. A template's skills are edited
 // as one comma-separated line and kept as the list the server builds the prompt from.
 
+import { Button, Dropdown, Field, IconButton, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import {
-	Button,
-	Dropdown,
-	Field,
-	IconButton,
-	Input,
-	Stack,
-	Switch,
-	Text,
-	TextArea,
-} from "@earendil-works/elanor-react";
-import { AddIcon, DeleteIcon, ErrorLine, useAction, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+	AddIcon,
+	ConfirmPopover,
+	DeleteIcon,
+	ErrorLine,
+	RowList,
+	SwitchRow,
+	useAction,
+	useMessages,
+	usePopup,
+} from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
 import type { DispatchTemplate } from "./contract.ts";
 import {
@@ -145,18 +145,31 @@ export function DispatchSettingsSheet({
 									{t("templateDefault")}
 								</span>
 							) : null}
-							<IconButton
-								aria-label={t(
-									"deleteTemplate",
+							<ConfirmPopover
+								act={t("deleteAction")}
+								data={{ "data-task-template-confirm": draft.id }}
+								text={t("deleteTemplateText")}
+								title={t(
+									"deleteTemplateTitle",
 									draft.name.trim() === "" ? t("untitledTemplate") : draft.name.trim(),
 								)}
-								data-task-template-remove={draft.id}
-								density="compact"
-								hierarchy="tertiary"
-								onClick={() => remove(draft.id)}
-							>
-								<DeleteIcon />
-							</IconButton>
+								trigger={
+									<IconButton
+										aria-label={t(
+											"deleteTemplate",
+											draft.name.trim() === "" ? t("untitledTemplate") : draft.name.trim(),
+										)}
+										data-task-template-remove={draft.id}
+										density="compact"
+										hierarchy="tertiary"
+									>
+										<DeleteIcon />
+									</IconButton>
+								}
+								onConfirm={async () => {
+									remove(draft.id);
+								}}
+							/>
 						</div>
 					))
 				)}
@@ -210,18 +223,15 @@ export function DispatchSettingsSheet({
 							onChange={(event) => change({ prompt: event.currentTarget.value })}
 						/>
 					</Field.Root>
-					<span className={styles.displayRow}>
-						<span className={styles.displayLabel}>{t("templateDefaultLabel")}</span>
-						<Switch.Root
-							aria-label={t("templateDefaultLabel")}
+					<RowList>
+						<SwitchRow
 							checked={defaultId === selected.id}
-							data-task-template-default=""
+							data={{ "data-task-template-default": "" }}
 							disabled={busy}
-							onCheckedChange={(on) => setDefaultId(on ? selected.id : "")}
-						>
-							<Switch.Thumb />
-						</Switch.Root>
-					</span>
+							label={t("templateDefaultLabel")}
+							onChange={(on) => setDefaultId(on ? selected.id : "")}
+						/>
+					</RowList>
 				</div>
 			)}
 			<div className={styles.formActions}>

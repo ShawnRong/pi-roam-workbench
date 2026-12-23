@@ -1,25 +1,29 @@
-// The project's task board: its header (the title, List, Board and Plan, search, Display, New), the three panels, and
-// the sheet that adds or changes a task. The board lives in the project's Task thing, so every project keeps its own.
-// A card dragged to another column changes its status, as a writer's change of it in the task's own sheet would.
+// The project's task board: its header (the title, List, Board and Plan, search, Display, New, Settings), the three
+// panels, and the sheets that add or change a task or configure dispatch templates. The board lives in the project's
+// Task thing, so every project keeps its own. A card dragged to another column changes its status, as a writer's
+// change of it in the task's own sheet would.
 
-import { Button, IconButton, Search, SegmentedControl, Switch } from "@earendil-works/elanor-react";
+import { Button, Chip, EmptyState, IconButton, Search, SegmentedControl, Tooltip } from "@earendil-works/elanor-react";
 import {
 	AddIcon,
 	ChevronRightIcon,
 	ErrorLine,
 	ExpandMoreIcon,
-	Popover,
-	SettingsIcon,
+	PickerShell,
+	RowHeading,
+	RowList,
 	SheetFrame,
-	SmartToyIcon,
+	SwitchRow,
 	type ThingViewProps,
 	useAction,
 	useMessages,
-	usePopup,
+	usePageSlot,
 	useSheet,
+	ViewColumn2Icon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TASK_READ, TaskKind } from "./contract.ts";
+import { workbenchWeb } from "./contract.web.ts";
 import { DispatchSettingsSheet } from "./dispatch-settings.tsx";
 import {
 	type BoardTask,
@@ -39,6 +43,7 @@ import {
 	AgeText,
 	ALL_FIELDS,
 	type CardDrag,
+	RexIcon,
 	type ShownFields,
 	StatusBadge,
 	StatusIcon,
@@ -53,16 +58,77 @@ type Mode = "list" | "board" | "plan";
 type Filter = TaskStatus | "all";
 
 /** What Display turns on: columns and the fields a card or row shows. */
-interface Display {
+type Display = {
 	readonly columns: Readonly<Record<TaskStatus, boolean>>;
 	readonly fields: ShownFields;
-}
+};
+
+/** The board's view preferences kept in a stored page slot across reloads and project switches. */
+type BoardPrefs = {
+	readonly mode: Mode;
+	readonly display: Display;
+	readonly collapsed: readonly TaskStatus[];
+};
 
 /** Every column and every field shown, before Display changes anything. */
 const DEFAULT_DISPLAY: Display = {
 	columns: { todo: true, in_progress: true, in_review: true, stuck: true, pending: true },
 	fields: ALL_FIELDS,
 };
+
+const DEFAULT_PREFS: BoardPrefs = {
+	mode: "board",
+	display: DEFAULT_DISPLAY,
+	collapsed: [],
+};
+
+const MODES: readonly Mode[] = ["list", "board", "plan"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Parses stored board preferences from browser storage; returns `undefined` on any invalid shape. */
+function parseBoardPrefs(value: unknown): BoardPrefs | undefined {
+	if (!isRecord(value)) return undefined;
+	const mode = value.mode;
+	if (typeof mode !== "string" || !MODES.includes(mode as Mode)) return undefined;
+	if (!isRecord(value.display)) return undefined;
+	const rawColumns = value.display.columns;
+	const rawFields = value.display.fields;
+	if (!isRecord(rawColumns) || !isRecord(rawFields)) return undefined;
+	const columns = {} as Record<TaskStatus, boolean>;
+	for (const status of TASK_STATUSES) {
+		if (typeof rawColumns[status] !== "boolean") return undefined;
+		columns[status] = rawColumns[status];
+	}
+	if (
+		typeof rawFields.agent !== "boolean" ||
+		typeof rawFields.tokens !== "boolean" ||
+		typeof rawFields.updated !== "boolean"
+	)
+		return undefined;
+	if (!Array.isArray(value.collapsed)) return undefined;
+	const collapsed: TaskStatus[] = [];
+	for (const item of value.collapsed) {
+		if (typeof item !== "string" || !(TASK_STATUSES as readonly string[]).includes(item)) return undefined;
+		collapsed.push(item as TaskStatus);
+	}
+	return {
+		mode: mode as Mode,
+		display: {
+			columns,
+			fields: { agent: rawFields.agent, tokens: rawFields.tokens, updated: rawFields.updated },
+		},
+		collapsed,
+	};
+}
+
+/** Stored page slot for the user's board layout preferences (view mode, visible columns/fields, collapsed groups). */
+const BoardPrefsSlot = workbenchWeb.pageSlot<BoardPrefs>("board-prefs", {
+	initial: DEFAULT_PREFS,
+	stored: { version: 1, parse: parseBoardPrefs },
+});
 
 /** The sheet's id on the page's sheet stack. */
 const SHEET = "task-form";
@@ -86,15 +152,17 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 	const defaultTemplate = held.data.defaultTemplate;
 	const write = held.can.write;
 	const sheet = useSheet();
-	const [mode, setMode] = useState<Mode>("board");
+	const [prefs, setPrefs] = usePageSlot(BoardPrefsSlot);
+	const { mode, display, collapsed } = prefs;
 	const [query, setQuery] = useState("");
 	const [filter, setFilter] = useState<Filter>("all");
-	const [collapsed, setCollapsed] = useState<readonly TaskStatus[]>([]);
-	const [display, setDisplay] = useState<Display>(DEFAULT_DISPLAY);
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const move = useAction(write);
 	const running = tasks.some(isRunning);
 	const now = useNow(running);
+
+	const setMode = (next: Mode) => setPrefs((before) => ({ ...before, mode: next }));
+	const setDisplay = (next: Display) => setPrefs((before) => ({ ...before, display: next }));
 
 	const searched = useMemo(() => tasks.filter((task) => matchesQuery(task, query)).sort(compareTasks), [tasks, query]);
 	const counts = useMemo(() => statusCounts(searched), [searched]);
@@ -108,10 +176,19 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 		setEditing({ kind: "task", number: task.number });
 		sheet.open(SHEET);
 	};
+	const closeTaskSheet = () => {
+		if (sheet.isOpen(SHEET)) sheet.close();
+	};
+	const closeSettingsSheet = () => {
+		if (sheet.isOpen(SETTINGS)) sheet.close();
+	};
 	const toggleCollapsed = (status: TaskStatus) =>
-		setCollapsed((before) =>
-			before.includes(status) ? before.filter((one) => one !== status) : [...before, status],
-		);
+		setPrefs((before) => ({
+			...before,
+			collapsed: before.collapsed.includes(status)
+				? before.collapsed.filter((one) => one !== status)
+				: [...before.collapsed, status],
+		}));
 	/** A card dropped on another column: its task moves to that status, the same status no move at all. */
 	const moveTask = (task: BoardTask, status: TaskStatus) => {
 		if (write === undefined || task.status === status) return;
@@ -145,9 +222,29 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					</SegmentedControl.Root>
 				</div>
 				<div className={styles.barEnd}>
-					<span aria-hidden="true" className={styles.mascot}>
-						<SmartToyIcon />
-					</span>
+					{write !== undefined ? (
+						<Tooltip.Root>
+							<Tooltip.Trigger
+								render={
+									<IconButton
+										aria-label={t("dispatchSettings")}
+										className={styles.rexButton}
+										data-task-settings=""
+										density="compact"
+										hierarchy="tertiary"
+										onClick={() => sheet.open(SETTINGS)}
+									>
+										<RexIcon />
+									</IconButton>
+								}
+							/>
+							<Tooltip.Portal>
+								<Tooltip.Positioner>
+									<Tooltip.Popup>{t("dispatchSettings")}</Tooltip.Popup>
+								</Tooltip.Positioner>
+							</Tooltip.Portal>
+						</Tooltip.Root>
+					) : null}
 					<Search
 						aria-label={t("searchPlaceholder")}
 						className={styles.searchInput}
@@ -160,18 +257,14 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					/>
 					<DisplayMenu display={display} onChange={setDisplay} />
 					{write !== undefined ? (
-						<Button data-task-new="" hierarchy="primary" iconStart={<AddIcon />} onClick={() => openNew("todo")}>
-							{t("newTask")}
-						</Button>
-					) : null}
-					{write !== undefined ? (
 						<Button
-							data-task-settings=""
-							hierarchy="tertiary"
-							iconStart={<SettingsIcon />}
-							onClick={() => sheet.open(SETTINGS)}
+							data-task-new=""
+							density="compact"
+							hierarchy="primary"
+							iconStart={<AddIcon />}
+							onClick={() => openNew("todo")}
 						>
-							{t("settings")}
+							{t("newTask")}
 						</Button>
 					) : null}
 				</div>
@@ -180,13 +273,34 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 			<ErrorLine text={move.error} />
 
 			{tasks.length === 0 ? (
-				<p className={styles.empty} data-task-empty="">
-					{t("empty")}
-				</p>
+				<div className={styles.emptyWrap}>
+					<EmptyState.Root data-task-empty="">
+						<EmptyState.Body>
+							<EmptyState.Copy>
+								<EmptyState.Title level={2}>{t("emptyTitle")}</EmptyState.Title>
+								<EmptyState.Description>{t("empty")}</EmptyState.Description>
+							</EmptyState.Copy>
+							{write !== undefined ? (
+								<EmptyState.Actions>
+									<Button hierarchy="primary" iconStart={<AddIcon />} onClick={() => openNew("todo")}>
+										{t("newTaskTitle")}
+									</Button>
+								</EmptyState.Actions>
+							) : null}
+						</EmptyState.Body>
+					</EmptyState.Root>
+				</div>
 			) : searched.length === 0 ? (
-				<p className={styles.empty} data-task-no-matches="">
-					{t("noMatches")}
-				</p>
+				<div className={styles.emptyWrap}>
+					<EmptyState.Root data-task-no-matches="">
+						<EmptyState.Body>
+							<EmptyState.Copy>
+								<EmptyState.Title level={2}>{t("noMatchesTitle")}</EmptyState.Title>
+								<EmptyState.Description>{t("noMatches")}</EmptyState.Description>
+							</EmptyState.Copy>
+						</EmptyState.Body>
+					</EmptyState.Root>
+				</div>
 			) : mode === "board" ? (
 				<BoardPanel
 					counts={counts}
@@ -218,19 +332,19 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 
 			{sheet.isOpen(SHEET) && editing !== null ? (
 				<SheetFrame
-					onClose={sheet.close}
+					onClose={closeTaskSheet}
 					title={
 						editing.kind === "new" ? t("newTaskTitle") : editingTask === undefined ? "" : `#${editingTask.number}`
 					}
 				>
 					{editing.kind === "new" ? (
-						<NewTaskForm onClose={sheet.close} status={editing.status} write={write} />
+						<NewTaskForm onClose={closeTaskSheet} status={editing.status} write={write} />
 					) : editingTask === undefined ? null : (
 						<TaskForm
 							key={editingTask.number}
 							defaultTemplate={defaultTemplate}
 							templates={templates}
-							onClose={sheet.close}
+							onClose={closeTaskSheet}
 							task={editingTask}
 							write={write}
 						/>
@@ -238,12 +352,12 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 				</SheetFrame>
 			) : null}
 			{sheet.isOpen(SETTINGS) && write !== undefined ? (
-				<SheetFrame onClose={sheet.close} title={t("dispatchSettings")}>
+				<SheetFrame onClose={closeSettingsSheet} title={t("dispatchSettings")}>
 					<DispatchSettingsSheet
 						defaultTemplate={defaultTemplate}
 						templates={templates}
 						write={write}
-						onClose={sheet.close}
+						onClose={closeSettingsSheet}
 					/>
 				</SheetFrame>
 			) : null}
@@ -431,38 +545,43 @@ function ListPanel({
 	return (
 		<div className={styles.list} data-task-list="">
 			<div className={styles.filters}>
-				<button
+				<Chip.Root
 					aria-pressed={filter === "all"}
-					className={styles.chip}
 					data-task-filter="all"
-					onClick={() => onFilter("all")}
-					type="button"
+					render={<button onClick={() => onFilter("all")} type="button" />}
+					variant={filter === "all" ? "soft" : "outline"}
 				>
-					<span>{t("all")}</span>
+					<Chip.Label>{t("all")}</Chip.Label>
 					<span className={styles.chipCount} data-task-filter-count="all">
 						{tasks.length}
 					</span>
-				</button>
+				</Chip.Root>
 				{visible.map((status) => (
-					<button
+					<Chip.Root
 						aria-pressed={filter === status}
-						className={styles.chip}
 						data-task-filter={status}
 						key={status}
-						onClick={() => onFilter(status)}
-						type="button"
+						render={<button onClick={() => onFilter(status)} type="button" />}
+						variant={filter === status ? "soft" : "outline"}
 					>
-						<span>{t(STATUS_LABEL[status])}</span>
+						<Chip.Label>{t(STATUS_LABEL[status])}</Chip.Label>
 						<span className={styles.chipCount} data-task-filter-count={status}>
 							{counts[status]}
 						</span>
-					</button>
+					</Chip.Root>
 				))}
 			</div>
 			{groups.length === 0 ? (
-				<p className={styles.empty} data-task-no-matches="">
-					{t("noMatches")}
-				</p>
+				<div className={styles.emptyWrap}>
+					<EmptyState.Root data-task-no-matches="">
+						<EmptyState.Body>
+							<EmptyState.Copy>
+								<EmptyState.Title level={2}>{t("noMatchesTitle")}</EmptyState.Title>
+								<EmptyState.Description>{t("noMatches")}</EmptyState.Description>
+							</EmptyState.Copy>
+						</EmptyState.Body>
+					</EmptyState.Root>
+				</div>
 			) : (
 				<div className={styles.groups}>
 					{groups.map(({ status, tasks: group }) => {
@@ -575,58 +694,44 @@ function PlanPanel({
 	);
 }
 
-/** Display: the switches of the board's columns and the fields a card or row shows. */
+/** Display: the switches of the board's columns and the fields a card or row shows, in a popover on desktop and a sheet on phone. */
 function DisplayMenu({ display, onChange }: { readonly display: Display; readonly onChange: (next: Display) => void }) {
 	const { t } = useMessages(messages);
-	const popup = usePopup();
 	const trigger = (
-		<Button data-task-display="" hierarchy="secondary" iconStart={<SettingsIcon />}>
+		<Button data-task-display="" density="compact" hierarchy="secondary" iconStart={<ViewColumn2Icon />}>
 			{t("display")}
 		</Button>
 	);
 	return (
-		<Popover.Root popup={popup}>
-			<Popover.Trigger render={trigger} />
-			<Popover.Portal>
-				<Popover.Positioner align="end" sideOffset={4}>
-					<Popover.Popup data-task-display-popup="">
-						<div className={styles.displayPanel}>
-							<span className={styles.displayHeading}>{t("displayColumns")}</span>
-							{TASK_STATUSES.map((status) => (
-								<span className={styles.displayRow} key={status}>
-									<span className={styles.displayLabel}>{t(STATUS_LABEL[status])}</span>
-									<Switch.Root
-										aria-label={t(STATUS_LABEL[status])}
-										checked={display.columns[status]}
-										data-task-display-column={status}
-										onCheckedChange={(on) =>
-											onChange({ ...display, columns: { ...display.columns, [status]: on } })
-										}
-									>
-										<Switch.Thumb />
-									</Switch.Root>
-								</span>
-							))}
-							<span className={styles.displayHeading}>{t("displayFields")}</span>
-							{(["agent", "tokens", "updated"] as const).map((field) => (
-								<span className={styles.displayRow} key={field}>
-									<span className={styles.displayLabel}>{t(FIELD_LABEL[field])}</span>
-									<Switch.Root
-										aria-label={t(FIELD_LABEL[field])}
-										checked={display.fields[field]}
-										data-task-display-field={field}
-										onCheckedChange={(on) =>
-											onChange({ ...display, fields: { ...display.fields, [field]: on } })
-										}
-									>
-										<Switch.Thumb />
-									</Switch.Root>
-								</span>
-							))}
-						</div>
-					</Popover.Popup>
-				</Popover.Positioner>
-			</Popover.Portal>
-		</Popover.Root>
+		<PickerShell align="end" data={{ "data-task-display-popup": "" }} title={t("display")} trigger={trigger}>
+			{() => (
+				<div className={styles.displayPanel}>
+					<RowHeading>{t("displayColumns")}</RowHeading>
+					<RowList>
+						{TASK_STATUSES.map((status) => (
+							<SwitchRow
+								checked={display.columns[status]}
+								data={{ "data-task-display-column": status }}
+								key={status}
+								label={t(STATUS_LABEL[status])}
+								onChange={(on) => onChange({ ...display, columns: { ...display.columns, [status]: on } })}
+							/>
+						))}
+					</RowList>
+					<RowHeading>{t("displayFields")}</RowHeading>
+					<RowList>
+						{(["agent", "tokens", "updated"] as const).map((field) => (
+							<SwitchRow
+								checked={display.fields[field]}
+								data={{ "data-task-display-field": field }}
+								key={field}
+								label={t(FIELD_LABEL[field])}
+								onChange={(on) => onChange({ ...display, fields: { ...display.fields, [field]: on } })}
+							/>
+						))}
+					</RowList>
+				</div>
+			)}
+		</PickerShell>
 	);
 }

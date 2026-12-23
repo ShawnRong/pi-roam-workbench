@@ -17,21 +17,33 @@ import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 
 /** What a card or a row shows of its task besides its title, status and time. */
-export interface ShownFields {
+export type ShownFields = {
 	readonly agent: boolean;
 	readonly tokens: boolean;
 	readonly updated: boolean;
-}
+};
 
 /** The board's default shown fields: everything a card can show. */
 export const ALL_FIELDS: ShownFields = { agent: true, tokens: true, updated: true };
 
-/** A status's mark: a dotted ring before work, a running ring in progress, a clock in review, a warning when stuck. */
+/** A Rex (T-Rex) silhouette icon for the dispatch template settings button. */
+export function RexIcon() {
+	return (
+		<svg aria-hidden="true" fill="currentColor" height="16" viewBox="0 0 24 24" width="16">
+			<path
+				d="M14.5 3C13.1 3 12 4.1 12 5.5V8.6L9.4 11.2C8.4 12.2 7.2 12.7 5.8 12.7H3.5L2 11.2V13.8C2 15.6 3.5 17 5.3 17H7.5V20.5C7.5 21.1 7.9 21.5 8.5 21.5H10C10.6 21.5 11 21.1 11 20.5V17.5H12.5V20.5C12.5 21.1 12.9 21.5 13.5 21.5H15C15.6 21.5 16 21.1 16 20.5V16.2C16 14.9 15.4 13.8 14.5 13V11.5H16.2C16.8 11.5 17.2 11.1 17.2 10.5C17.2 9.9 16.8 9.5 16.2 9.5H14.5V8.5H19.5C20.3 8.5 21 7.8 21 7V6.5H18V5.5H21V4.5C21 3.7 20.3 3 19.5 3H14.5ZM15.5 4.8C16 4.8 16.3 5.1 16.3 5.6C16.3 6.1 16 6.4 15.5 6.4C15 6.4 14.7 6.1 14.7 5.6C14.7 5.1 15 4.8 15.5 4.8Z"
+				fillRule="evenodd"
+			/>
+		</svg>
+	);
+}
+
+/** A status's mark: a dotted ring before work, a running ring in progress, a clock in review, a warning when stuck, a pause ring when pending. */
 export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 	return (
 		<span className={styles.statusIcon} data-task-status-icon={status}>
 			<svg aria-hidden="true" fill="none" height="14" viewBox="0 0 16 16" width="14">
-				{status === "todo" || status === "pending" ? (
+				{status === "todo" ? (
 					<circle
 						cx="8"
 						cy="8"
@@ -56,6 +68,11 @@ export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 							strokeWidth="1.5"
 						/>
 					</>
+				) : status === "pending" ? (
+					<>
+						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
+						<path d="M6.4 5.6v4.8M9.6 5.6v4.8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.7" />
+					</>
 				) : (
 					<>
 						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
@@ -67,10 +84,14 @@ export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 	);
 }
 
-/** A task's status pill: "Running 16s" while it runs, else its status's word. */
+/** A task's status pill: "Running 16s" while it runs, the blocked reason when pending, else its status's word. */
 export function StatusBadge({ task, now }: { readonly task: BoardTask; readonly now: number }) {
 	const { t } = useMessages(messages);
-	const text = isRunning(task) ? t("runningFor", formatElapsed(now - task.startedAt)) : t(STATUS_LABEL[task.status]);
+	const text = isRunning(task)
+		? t("runningFor", formatElapsed(now - task.startedAt))
+		: task.status === "pending" && task.dispatch?.blockedKind !== undefined
+			? t(BLOCKED_LABEL[task.dispatch.blockedKind])
+			: t(STATUS_LABEL[task.status]);
 	return (
 		<span className={styles.badge} data-task-badge={task.status}>
 			{text}
@@ -133,7 +154,7 @@ export interface CardDrag {
 	readonly onEnd: () => void;
 }
 
-/** A task's card on the board: its number and agent above, its title, its status, its tokens and its age below. */
+/** A task's card on the board: its number and agent above, its title, dynamic badge/note when active, and non-zero tokens + age below. */
 export function TaskCard({
 	task,
 	now,
@@ -147,6 +168,10 @@ export function TaskCard({
 	readonly onOpen: (task: BoardTask) => void;
 	readonly drag: CardDrag | undefined;
 }) {
+	// On the board, the column already names the status; only show a pill when it carries live/blocked info.
+	const showBadge = isRunning(task) || (task.status === "pending" && task.dispatch?.blockedKind !== undefined);
+	const showTokens = fields.tokens && task.tokens > 0;
+	const showFoot = showTokens || fields.updated;
 	return (
 		<button
 			className={styles.card}
@@ -165,12 +190,14 @@ export function TaskCard({
 			</span>
 			<span className={styles.cardTitle}>{task.title}</span>
 			<DispatchNote dispatch={task.dispatch} />
-			<span className={styles.cardMarks}>
-				<StatusBadge now={now} task={task} />
-			</span>
-			{fields.tokens || fields.updated ? (
+			{showBadge ? (
+				<span className={styles.cardMarks}>
+					<StatusBadge now={now} task={task} />
+				</span>
+			) : null}
+			{showFoot ? (
 				<span className={styles.cardFoot}>
-					{fields.tokens ? (
+					{showTokens ? (
 						<span className={styles.tokens} data-task-tokens={task.tokens}>
 							{formatTokens(task.tokens)}
 						</span>
@@ -213,7 +240,7 @@ export function TaskRow({
 			<span className={styles.rowTitle}>{task.title}</span>
 			<span className={styles.rowEnd}>
 				<StatusBadge now={now} task={task} />
-				{fields.tokens ? (
+				{fields.tokens && task.tokens > 0 ? (
 					<span className={styles.tokens} data-task-tokens={task.tokens}>
 						{formatTokens(task.tokens)}
 					</span>

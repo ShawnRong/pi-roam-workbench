@@ -2,6 +2,8 @@
 
 .screen {
 	box-sizing: border-box;
+	container-name: task-screen;
+	container-type: inline-size;
 	display: flex;
 	flex: 1;
 	flex-direction: column;
@@ -46,21 +48,14 @@
 	min-inline-size: 0;
 }
 
-.mascot {
-	align-items: center;
+.rexButton {
 	background: var(--semantic-color-background-fill-secondary-warning);
 	border-radius: var(--semantic-dimension-radius-full);
-	block-size: var(--semantic-dimension-size-medium);
 	color: var(--semantic-color-text-warning);
-	display: inline-flex;
-	flex: none;
-	inline-size: var(--semantic-dimension-size-medium);
-	justify-content: center;
 }
 
-.mascot > svg {
-	block-size: var(--semantic-dimension-size-x-small);
-	inline-size: var(--semantic-dimension-size-x-small);
+.rexButton:hover {
+	background: var(--semantic-color-background-fill-secondary-warning-hover);
 }
 
 .search {
@@ -73,6 +68,15 @@
 	flex: 1;
 	inline-size: auto;
 	min-inline-size: 0;
+}
+
+.emptyWrap {
+	align-items: center;
+	display: flex;
+	flex: 1;
+	justify-content: center;
+	min-block-size: 0;
+	padding-block: var(--semantic-dimension-space-padding-x-large);
 }
 
 .empty {
@@ -136,6 +140,10 @@
 	color: var(--semantic-color-text-negative);
 }
 
+.statusIcon[data-task-status-icon="pending"] {
+	color: var(--semantic-color-text-warning);
+}
+
 .badge {
 	align-items: center;
 	border-radius: var(--semantic-dimension-radius-small);
@@ -146,10 +154,14 @@
 	white-space: nowrap;
 }
 
-.badge[data-task-badge="todo"],
-.badge[data-task-badge="pending"] {
+.badge[data-task-badge="todo"] {
 	background: var(--semantic-color-background-fill-secondary);
 	color: var(--semantic-color-text-secondary);
+}
+
+.badge[data-task-badge="pending"] {
+	background: var(--semantic-color-background-fill-secondary-warning);
+	color: var(--semantic-color-text-warning);
 }
 
 .badge[data-task-badge="in_progress"] {
@@ -217,10 +229,11 @@
 	border-radius: var(--semantic-dimension-radius-medium);
 	box-sizing: border-box;
 	display: flex;
-	flex: 1 1 15rem;
+	flex: 1 1 12.5rem;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small);
-	min-inline-size: 15rem;
+	min-block-size: 0;
+	min-inline-size: 12.5rem;
 	padding: var(--semantic-dimension-space-padding-small);
 	transition:
 		background-color var(--semantic-transition-feedback),
@@ -248,8 +261,11 @@
 
 .cards {
 	display: flex;
+	flex: 1;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: 0;
+	overflow-y: auto;
 }
 
 .card {
@@ -295,13 +311,20 @@
 }
 
 .dispatchNote {
-	display: block;
-	overflow: hidden;
 	color: var(--semantic-color-text-secondary);
-	font-size: 0.8125rem;
-	line-height: 1.3;
+	display: block;
+	font: var(--semantic-typography-ui-secondary);
+	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.dispatchNote[data-task-dispatch-said="blocked"] {
+	color: var(--semantic-color-text-warning);
+}
+
+.dispatchNote[data-task-dispatch-said="error"] {
+	color: var(--semantic-color-text-negative);
 }
 
 .cardTitle {
@@ -340,33 +363,9 @@
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
 
-.chip {
-	align-items: center;
-	appearance: none;
-	background: transparent;
-	border: var(--semantic-dimension-border-width-default) solid transparent;
-	border-radius: var(--semantic-dimension-radius-small);
-	color: var(--semantic-color-text-secondary);
-	cursor: pointer;
-	display: inline-flex;
-	font: var(--semantic-typography-ui-secondary);
-	gap: var(--semantic-dimension-space-gap-xx-small);
-	padding-block: var(--semantic-dimension-space-padding-x-small);
-	padding-inline: var(--semantic-dimension-space-padding-small);
-}
-
-.chip:hover:not([aria-pressed="true"]) {
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
-}
-
-.chip[aria-pressed="true"] {
-	background: var(--semantic-color-background-canvas);
-	border-color: var(--semantic-color-border-secondary);
-	color: var(--semantic-color-text-primary);
-}
-
 .chipCount {
 	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
 	font-variant-numeric: tabular-nums;
 }
 
@@ -489,37 +488,12 @@
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
 
-/* Display's popup and the form's field labels. */
+/* Display's popup/sheet panel. */
 .displayPanel {
 	display: flex;
 	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	min-inline-size: 12rem;
-	padding: var(--semantic-dimension-space-padding-small);
-}
-
-.displayHeading {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-label);
-	margin-block-start: var(--semantic-dimension-space-gap-x-small);
-}
-
-.displayHeading:first-child {
-	margin-block-start: 0;
-}
-
-.displayRow {
-	align-items: center;
-	cursor: pointer;
-	display: flex;
 	gap: var(--semantic-dimension-space-gap-small);
-	justify-content: space-between;
-	min-block-size: var(--semantic-dimension-size-medium);
-}
-
-.displayLabel {
-	color: var(--semantic-color-text-primary);
-	font: var(--semantic-typography-ui-primary);
+	min-inline-size: 14rem;
 }
 
 /* The task sheets: the form's fields, the Markdown description and the actions under them. */
@@ -579,6 +553,8 @@
 	min-block-size: 8rem;
 	padding-block: var(--semantic-dimension-space-padding-small);
 	padding-inline: var(--semantic-dimension-space-padding-medium);
+	-webkit-user-select: text;
+	user-select: text;
 }
 
 .markdownBody:focus-visible {
@@ -637,8 +613,7 @@
 
 .card:focus-visible,
 .row:focus-visible,
-.planRow:focus-visible,
-.chip:focus-visible {
+.planRow:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: 0;
 }
@@ -759,4 +734,25 @@
 .templatePick:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: 2px;
+}
+
+/* Narrow panes (TaskPaneView beside a chat) and phones: tighter padding and full-width search. */
+@container task-screen (max-width: 40rem) {
+	.screen {
+		gap: var(--semantic-dimension-space-gap-small);
+		padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+	}
+
+	.bar {
+		gap: var(--semantic-dimension-space-gap-small);
+	}
+
+	.barEnd {
+		flex: 1 1 100%;
+	}
+
+	.search {
+		flex: 1 1 10rem;
+		inline-size: auto;
+	}
 }

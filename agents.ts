@@ -2,6 +2,8 @@
 // the ticket, the template's skills and extra words make up. Pure: the server and the tests read the argv a dispatch
 // sends without a Rex or an agent CLI.
 
+import { ISSUES_DIR } from "./domain.ts";
+
 /** One command to run: the program and its arguments, the prompt among them. */
 export interface AgentCommand {
 	readonly command: string;
@@ -13,6 +15,11 @@ export interface PromptParts {
 	readonly task: { readonly number: number; readonly title: string; readonly description: string };
 	readonly template: { readonly skills: readonly string[]; readonly prompt: string };
 	readonly note?: string;
+	/**
+	 * The ticket's Markdown file in the project folder, relative to it (`.pi-roam/issues/0007-fix-login.md`), when the
+	 * board mirrored its tickets there: the prompt names it instead of pasting the description.
+	 */
+	readonly issueFile?: string | undefined;
 }
 
 /** The command an agent CLI runs with `prompt`: none for a CLI this build does not know. */
@@ -30,16 +37,26 @@ export function agentCommand(agent: string, prompt: string): AgentCommand | unde
 
 /**
  * What a dispatch hands the agent: the template's skills as slash triggers on the first line (a CLI's slash command
- * comes before the prompt), then the ticket — its `#number title` and Markdown description — then the template's extra
- * prompt and this dispatch's note, in that order, each only when it has words.
+ * comes before the prompt), then the ticket — its `#number title`, then its Markdown description or, when the board
+ * mirrored it in the project folder, the path of its file there and of the board's other tickets — then the
+ * template's extra prompt and this dispatch's note, in that order, each only when it has words.
  */
-export function buildDispatchPrompt({ task, template, note }: PromptParts): string {
+export function buildDispatchPrompt({ task, template, note, issueFile }: PromptParts): string {
 	const parts: string[] = [];
 	const skills = template.skills.map(skillTrigger).filter((trigger) => trigger !== "");
 	if (skills.length > 0) parts.push(skills.join(" "));
 	parts.push(`#${task.number} ${task.title}`);
-	const description = task.description.trim();
-	if (description !== "") parts.push(description);
+	const file = (issueFile ?? "").trim();
+	if (file !== "") {
+		parts.push(
+			`The full issue is in \`${file}\` in this folder. Read it before you start.\n\n` +
+				`All the board's tickets are mirrored in \`${ISSUES_DIR}/\` (see \`${ISSUES_DIR}/INDEX.md\`); ` +
+				`search them with \`grep -rn "<keyword>" ${ISSUES_DIR}\`.`,
+		);
+	} else {
+		const description = task.description.trim();
+		if (description !== "") parts.push(description);
+	}
 	const extra = template.prompt.trim();
 	if (extra !== "") parts.push(extra);
 	const said = (note ?? "").trim();

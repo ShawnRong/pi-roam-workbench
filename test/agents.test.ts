@@ -45,6 +45,28 @@ it("builds the prompt: the template's skills first, then the ticket, its extra p
 	);
 });
 
+it("names the ticket's mirrored file instead of pasting its description when the board wrote one", () => {
+	const prompt = buildDispatchPrompt({
+		task: TASK,
+		template: { skills: ["tdd"], prompt: "Run the tests." },
+		note: "Keep it short",
+		issueFile: ".pi-roam/issues/0012-keep-the-board-in-step.md",
+	});
+	assert.equal(
+		prompt,
+		[
+			"/tdd",
+			"#12 Keep the board in step",
+			"The full issue is in `.pi-roam/issues/0012-keep-the-board-in-step.md` in this folder. Read it before you " +
+				"start.\n\nAll the board's tickets are mirrored in `.pi-roam/issues/` (see `.pi-roam/issues/INDEX.md`); " +
+				'search them with `grep -rn "<keyword>" .pi-roam/issues`.',
+			"Run the tests.",
+			"Keep it short",
+		].join("\n\n"),
+	);
+	assert.equal(prompt.includes("The board lags."), false, "the description stays in the file alone");
+});
+
 it("keeps a pane's label one line, cut to what Rex takes", () => {
 	assert.equal(labelOf("#3   Fix\n the board "), "#3 Fix the board");
 	assert.equal(labelOf("x".repeat(200)).length, 120);

@@ -16,6 +16,9 @@ export interface StatusRecord {
 /** The states a block's records fold to, highest priority first (docs/rex-dispatch.md §2). */
 const PRIORITY = ["blocked", "error", "working", "done", "idle"] as const;
 
+/** What a block's `idle` record means after it was working or blocked: the person interrupted the agent in Rex. */
+export const INTERRUPTED_MESSAGE = "interrupted in Rex";
+
 type FoldState = (typeof PRIORITY)[number];
 
 /** What a block's records say: the phase and, blocked, the kind and the message a person reads. */
@@ -65,11 +68,14 @@ export class BlockStatus {
 	#records = new Map<string, StatusRecord>();
 	/** The phase an end fixed (done on exit 0, error on a failure): the records no longer decide. */
 	#ended: Folded | undefined;
+	/** Whether the block's records last said it was working or blocked: an `idle` after that is an interruption. */
+	#active = false;
 
 	/** Replaces the records with Rex's snapshot: program_status leaves ids out (the first is the root). */
 	snapshot(records: readonly StatusRecord[]): void {
 		this.#records = new Map(records.map((record, at) => [at === 0 ? "" : `#${at}`, record]));
 		this.#ended = undefined;
+		this.#active = active(foldRecords(records)?.state);
 	}
 
 	/** Applies one change: the records change, or the block ended. */
@@ -78,10 +84,12 @@ export class BlockStatus {
 			case "status":
 				this.#records.set(change.id, change.record);
 				this.#ended = undefined;
+				this.#track();
 				return;
 			case "removed":
 				if (change.ids.length === 0) this.#records.clear();
 				for (const id of change.ids) this.#records.delete(id);
+				this.#track();
 				return;
 			case "exited":
 				this.#ended =
@@ -110,11 +118,25 @@ export class BlockStatus {
 		this.#ended = { phase: "error", message };
 	}
 
-	/** What the block says now: its end when it ended, else its records folded; undefined while only idle. */
+	/** Keeps `#active`: the last non-idle state was working or blocked, and idle may follow. */
+	#track(): void {
+		const state = foldRecords([...this.#records.values()])?.state;
+		if (state === "working" || state === "blocked") this.#active = true;
+		else if (state !== "idle") this.#active = false;
+	}
+
+	/**
+	 * What the block says now: its end when it ended, else its records folded. An `idle` record is no phase of its own:
+	 * at a fresh start or after a finished turn it says nothing, but after the block was working or blocked it is the
+	 * person interrupting the agent in Rex, and the run waits on them (blocked, with `INTERRUPTED_MESSAGE`).
+	 */
 	get folded(): Folded | undefined {
 		if (this.#ended !== undefined) return this.#ended;
 		const folded = foldRecords([...this.#records.values()]);
-		if (folded === undefined || folded.state === "idle") return undefined;
+		if (folded === undefined) return undefined;
+		if (folded.state === "idle") {
+			return this.#active ? { phase: "blocked", message: INTERRUPTED_MESSAGE } : undefined;
+		}
 		const record = folded.record;
 		const blockedKind = folded.state === "blocked" ? blockedKindOf(record.kind) : undefined;
 		return {
@@ -179,6 +201,11 @@ export function readRexEvent(value: unknown): RexEvent | undefined {
 /** Whether a phase is an end a later close leaves alone. */
 function ended(folded: Folded | undefined): boolean {
 	return folded !== undefined && (folded.phase === "done" || folded.phase === "error");
+}
+
+/** Whether a folded state is an agent at work (or waiting on a person): idle after it is an interruption. */
+function active(state: FoldState | undefined): boolean {
+	return state === "working" || state === "blocked";
 }
 
 /** How a status record's kind reads, when the protocol knows it. */

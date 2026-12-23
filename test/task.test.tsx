@@ -297,7 +297,8 @@ it("draws the board: a column per status, cards with their number, title, run, t
 	const other = todo?.querySelector('[data-task-card="2"]');
 	assert.ok(other, "the todo task's card is in To do");
 	assert.ok(other.textContent?.includes("Draft plan"));
-	assert.ok(other.textContent?.includes("To do"));
+	assert.equal(other.querySelector("[data-task-badge]"), null, "no redundant status pill on a To do board card");
+	assert.equal(other.querySelector("[data-task-tokens]"), null, "no zero token count on a card");
 	assert.ok(other.textContent?.includes("2m ago"));
 	assert.deepEqual(on.errors, []);
 });
@@ -321,7 +322,7 @@ it("switches to the list: filter chips with counts, a collapsible group and its 
 	assert.ok(all?.textContent?.includes("All"));
 	assert.ok(all?.textContent?.includes("1"));
 	const inProgress = document.querySelector('[data-task-filter="in_progress"]');
-	assert.ok(inProgress?.textContent?.includes("In progress"));
+	assert.ok(inProgress?.textContent?.includes("In Progress"));
 	assert.ok(inProgress?.textContent?.includes("1"));
 	assert.equal(document.querySelector('[data-task-filter-count="in_review"]')?.textContent, "0");
 

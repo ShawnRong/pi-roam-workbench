@@ -1,3 +1,25 @@
+## [Unreleased]
+
+### Added
+
+- Ticket files for the agent CLIs a dispatch runs (`issues.ts`): the board mirrors its tickets as Markdown in the
+  project folder at `.pi-roam/issues/` — each `0007-fix-login.md` with `#number title`, a status line and the
+  description, beside an `INDEX.md` listing them — on every task write (`addTask`, `updateTask`, `applyDispatch`,
+  `cancelDispatch`) and before a dispatch. `.pi-roam/.gitignore` holds `*` so the folder ignores itself; tickets gone
+  from the board, renamed files and interrupted writes' leftovers are removed. The board's value in the store stays
+  the source of truth (shared, backed up); the files are a read-only mirror, and a folder that can't be written fails
+  nothing. A dispatch's prompt names the task's file (`.pi-roam/issues/0007-fix-login.md`) and the board's index
+  instead of pasting the description, so the agent reads and greps any ticket (the description stays inline when the
+  mirror couldn't be written).
+
+### Fixed
+
+- Interrupting a dispatched agent in Rex (Esc while it works) now reaches the board: the agent reports program status
+  `idle` after `working`/`blocked`, which the listener folds to `blocked` with the message `interrupted in Rex`, moving
+  the task to **Pending** instead of leaving it **In progress** until the stall rule fired. `idle` at a fresh start
+  (Claude Code reports it for an instant before its first `working`) or after `done` still says nothing; the next
+  `working` report (a new message typed in the pane) moves the task back to **In progress**.
+
 ## [0.4.0]
 
 ### Added

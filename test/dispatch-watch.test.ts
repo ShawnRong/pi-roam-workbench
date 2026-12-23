@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BlockStatus, foldRecords, readRexEvent } from "../dispatch-watch.ts";
+import { BlockStatus, foldRecords, INTERRUPTED_MESSAGE, readRexEvent } from "../dispatch-watch.ts";
 import { resolveRex } from "../rex.ts";
 
 const WORKING = { state: "working", updated_at: "2026-12-22T10:00:00.000Z" };
@@ -45,6 +45,27 @@ it("follows a block's status through its records and its end", () => {
 	// The pane closing after the agent's own end keeps the end.
 	status.apply({ kind: "closed", reason: "exit" });
 	assert.deepEqual(now(status), { phase: "done", message: "" });
+});
+
+it("reads idle after work as an interruption, and idle at a fresh start or after an end as nothing", () => {
+	const fresh = new BlockStatus();
+	fresh.apply({ kind: "status", id: "", record: { state: "idle", updated_at: WORKING.updated_at } });
+	assert.equal(fresh.folded, undefined, "idle at the start is no phase");
+	fresh.apply({ kind: "status", id: "", record: WORKING });
+	assert.deepEqual(now(fresh), { phase: "working", message: "" });
+	fresh.apply({
+		kind: "status",
+		id: "",
+		record: { state: "idle", updated_at: "2026-12-22T10:00:05.000Z" },
+	});
+	assert.deepEqual(now(fresh), { phase: "blocked", message: INTERRUPTED_MESSAGE }, "Esc in Rex interrupts the run");
+	fresh.apply({ kind: "status", id: "", record: { ...WORKING, updated_at: "2026-12-22T10:00:06.000Z" } });
+	assert.deepEqual(now(fresh), { phase: "working", message: "" }, "a new message resumes the run");
+
+	const finished = new BlockStatus();
+	finished.apply({ kind: "status", id: "", record: DONE });
+	finished.apply({ kind: "status", id: "", record: { state: "idle", updated_at: "2026-12-22T10:00:05.000Z" } });
+	assert.equal(finished.folded, undefined, "idle after done says nothing");
 });
 
 it("fails a run whose program exits non-zero, whose pane closes while live, or whose session is gone", () => {

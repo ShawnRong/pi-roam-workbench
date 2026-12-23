@@ -2,6 +2,9 @@
 // updates it; a Viewer reads its tasks and can change nothing; a refused write names its reason. Run with `npm test`.
 
 import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -241,6 +244,45 @@ it("dispatches a task: opens the agent in Rex with the template's prompt, and mo
 	});
 });
 
+it("mirrors the board's tickets in the project folder and points the prompt at the task's file", async () => {
+	rex = await fakeRex();
+	const folder = await mkdtemp(join(tmpdir(), "workbench-issues-"));
+	try {
+		const ann = await k.person("Ann");
+		const board = await k.thingIn(k.pi, "Task");
+		await k.role(k.pi, board, { kind: "person", person: ann.person }, "participant");
+		await k.holding(ann, k.pi, board, async (ref, ctx) => {
+			await ref.addTask!({ title: "Fix login", description: "## Problem Statement\n\nUsers can't log in." }, ctx);
+			await ref.addTask!({ title: "Add export" }, ctx);
+			await ref.saveDispatchTemplates!({ templates: [TEMPLATE], defaultTemplate: TEMPLATE.id }, ctx);
+			await until(ref.tasks!, (tasks) => tasks.length === 2, within("the tasks", ctx));
+			await withRex(rex!, async () => {
+				await ref.dispatchTask!({ number: 1, folder }, ctx);
+				await eventually("the listener starts following", async () =>
+					(await rex!.calls()).some((args) => args[0] === "events") ? true : undefined,
+				);
+			});
+		});
+		const root = join(folder, ".pi-roam");
+		assert.equal(await readFile(join(root, ".gitignore"), "utf8"), "*\n", "the folder ignores itself in git");
+		const issues = join(root, "issues");
+		assert.deepEqual([...(await readdir(issues))].sort(), ["0001-fix-login.md", "0002-add-export.md", "INDEX.md"]);
+		const issue = await readFile(join(issues, "0001-fix-login.md"), "utf8");
+		assert.match(issue, /^# 1 Fix login/);
+		assert.match(issue, /Status: in_progress/);
+		assert.match(issue, /Users can't log in\./);
+		const index = await readFile(join(issues, "INDEX.md"), "utf8");
+		assert.match(index, /\[0002-add-export\.md\]\(0002-add-export\.md\)/);
+		const made = (await rex!.calls()).find((args) => args[0] === "new");
+		assert.ok(made, "a new Rex session for the folder");
+		const prompt = made.at(-1) ?? "";
+		assert.match(prompt, /\.pi-roam\/issues\/0001-fix-login\.md/);
+		assert.equal(prompt.includes("Users can't log in."), false, "the prompt names the file instead of pasting it");
+	} finally {
+		await rm(folder, { recursive: true, force: true });
+	}
+});
+
 /** Waits until `check` answers something (a few seconds at most): the listener and the faux rex run in the background. */
 async function eventually<T>(what: string, check: () => Promise<T | undefined> | T | undefined): Promise<T> {
 	const deadline = Date.now() + 8_000;
@@ -322,6 +364,42 @@ it("follows the agent's program status: blocked is pending with its message, don
 			assert.equal(reviewed[0]?.dispatch?.phase, "done");
 			assert.equal(reviewed[0]?.dispatch?.message, "");
 			assert.ok((reviewed[0]?.dispatch?.finishedAt ?? 0) > 0, "the end keeps its time");
+		});
+	});
+});
+
+it("follows a person interrupting the agent in Rex: pending as interrupted, then back to progress on a new message", async () => {
+	rex = await rexReporting(
+		[
+			statusLine("session:a", "block:split", { state: "working", app: "claude-code" }),
+			statusLine("session:a", "block:split", { state: "idle", app: "claude-code" }),
+			statusLine("session:a", "block:split", { state: "working", app: "claude-code" }),
+			statusLine("session:a", "block:split", { state: "done", app: "claude-code" }),
+		],
+		JSON.stringify({ records: [{ state: "working", app: "claude-code" }] }),
+	);
+	const ann = await k.person("Ann");
+	const board = await k.thingIn(k.pi, "Task");
+	await k.role(k.pi, board, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, board, async (ref, ctx) => {
+		await ref.addTask!({ title: "Keep the board in step" }, ctx);
+		await ref.saveDispatchTemplates!({ templates: [TEMPLATE], defaultTemplate: TEMPLATE.id }, ctx);
+		await until(ref.tasks!, (tasks) => tasks.length === 1, within("the task", ctx));
+		await withRex(rex!, async () => {
+			await ref.dispatchTask!({ number: 1, folder: "/work/app" }, ctx);
+			const interrupted = await until(
+				ref.tasks!,
+				(tasks) => tasks[0]?.status === "pending",
+				within("the interrupted task", ctx),
+			);
+			assert.equal(interrupted[0]?.dispatch?.phase, "blocked");
+			assert.equal(interrupted[0]?.dispatch?.message, "interrupted in Rex");
+			const reviewed = await until(
+				ref.tasks!,
+				(tasks) => tasks[0]?.status === "in_review",
+				within("the resumed and finished task", ctx),
+			);
+			assert.equal(reviewed[0]?.dispatch?.phase, "done");
 		});
 	});
 });

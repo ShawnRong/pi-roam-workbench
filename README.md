@@ -34,12 +34,19 @@ My development workflow workbench: a **Task** board in every project.
 - The agent's status follows on the board: the server's listener streams `rex events --all --json`, folds each
   dispatched block's program status records (OSC 7501) into one phase — working, blocked (a permission prompt, a
   question, a sign-in), done, error — and moves the task: In progress while it works, Pending with what it waits for
-  while blocked, In review when it is done, Stuck when it fails, exits non-zero, loses its pane or goes quiet while
-  working (10 minutes). The watched blocks and their program status snapshots survive a restart. A blocked or failed
+  while blocked (or `interrupted in Rex` when the person presses Esc in the pane; a new message resumes it), In review
+  when it is done, Stuck when it fails, exits non-zero, loses its pane or goes quiet while working (10 minutes). The watched blocks and their program status snapshots survive a restart. A blocked or failed
   task's card says what the agent waits for; a live dispatch can be cancelled from its sheet (**Cancel dispatch**:
   the Rex pane closes, the record goes, the task returns to To do).
 - Agents can dispatch and cancel too: `workbench__task__dispatch` and `workbench__task__cancel` beside `list`,
   `read`, `add` and `update`; `read` answers a task's dispatch record (phase, blocked kind, message).
+- Ticket files for the agent: the board mirrors its tickets as Markdown in the project folder, `.pi-roam/issues/` —
+  each `0007-fix-login.md` with `#number title`, a status line and the description, plus `INDEX.md` — refreshed on
+  every task write and before a dispatch. `.pi-roam/.gitignore` holds `*`, so the folder ignores itself and git stays
+  clean. The board's value in the store is the source of truth (shared and backed up); the files are a read-only
+  mirror. A dispatch's prompt names the task's file (`.pi-roam/issues/0007-fix-login.md`) and the board's index
+  instead of pasting the description, so the agent CLI reads and greps any ticket; when the folder can't be written
+  (no project folder), the description stays in the prompt.
 - Rex is looked for where Rex puts it: `REX_BIN_DIR` when set, then `PATH`, then the copy inside the Rex app (Rex sets
   those for the terminals it opens; a Pi server started elsewhere has neither, so the app's copy is the fallback).
 
@@ -55,6 +62,7 @@ My development workflow workbench: a **Task** board in every project.
 | `messages.ts` | Every text the plugin says. |
 | `server.ts` | The kind on the server: its tasks and templates in a value per board, `addTask`, `updateTask`, `saveDispatchTemplates` and `dispatchTask`, the selection. |
 | `agents.ts` | The agent CLI table (Claude Code, Pi) and the dispatch prompt builder; pure. |
+| `issues.ts` | The ticket mirror: file names, a ticket's Markdown, the board's index, and `materializeIssues` writing `.pi-roam/issues/` in the project folder. |
 | `rex.ts` | The Rex CLI runner: sessions, blocks, a pane's folder, a new session and a new pane, the program status snapshot, the event stream, closing a block or a session, and where `rex` is found (`REX_BIN_DIR`, `PATH`, the app's copy). |
 | `dispatch.ts` | Which Rex session a dispatch runs in: the remembered or folder-matching session gets a new pane, else a new session. |
 | `dispatch-watch.ts` | The fold, pure: program status records to one phase, the lines of `rex events --json` to what they say of a block, the ends and the stall. |

@@ -47,7 +47,10 @@ terminal; Rex stores a record per `id` and exposes it two ways:
   `{"records":[{"state":"blocked","kind":"permission","msg":"approve Write: /…/hello.txt","app":"claude-code","effective_app":"claude-code","updated_at":"…"}]}`.
 
 A record: `state` ∈ `idle · working · done · blocked · error`, and with `blocked` a `kind` ∈
-`permission · question · auth` and a one-line `msg` already decoded; `progress` (0–100) optional. Records are cleared
+`permission · question · auth` and a one-line `msg` already decoded; `progress` (0–100) optional. Claude Code reports
+`idle` for an instant at startup (before its first `working`), when the person interrupts a turn in the pane with Esc
+(`working` → `idle`; the next message the person types goes back to `working`), and never after `done` (Esc at the
+finished prompt leaves it `done`). Records are cleared
 by `clear`, by a soft reset of the terminal, and when the terminal's program exits or a new shell prompt starts
 (`working`/`blocked` go, `done`/`error` survive) — the terminal decides the rest.
 
@@ -106,6 +109,11 @@ restart (records outlive the listener, and `done`/`error` outlive the process). 
 `id` (measured: `{records:[{state, kind?, msg?, app, effective_app, updated_at, owner}]}`), so its first record is
 taken as the root and the rest numbered; the stream's `program_status_changed` does carry `id`.
 
+`idle` is not a phase of its own: an `idle` report says nothing at a fresh start or after a finished turn, but an
+`idle` after the block was `working` or `blocked` is the person interrupting the agent (Esc in the Rex pane): the fold
+answers `blocked` with the message `interrupted in Rex`, and the next `working` report resumes the run. The snapshot
+of a block that was interrupted reads `idle` alone, so after a restart the board keeps the phase it already wrote.
+
 A phase that stops moving is not an event but the fold × a clock: remember `lastEventAt` per block and call it
 stalled when `now − lastEventAt` passes a threshold while the phase is `working` (not while `blocked`: that is the
 agent waiting for a person, not a hang). The workbench's threshold is `DISPATCH_STALL_MS`, 10 minutes, checked
@@ -124,6 +132,7 @@ move a card by hand afterwards.
 | `→ blocked` (`permission`, `question`, `auth`) | blocked | `pending` | `blockedKind`, `message` (the `msg`) |
 | `→ done` | finished | `in_review` | `finishedAt` |
 | `→ error` | failed | `stuck` | `message` |
+| `→ idle` after `working`/`blocked` (Esc in Rex) | interrupted | `pending` | `message` ("interrupted in Rex") |
 | `child_exited` ≠ 0, or the block closed while `in_progress` | ended | `stuck` | exit code / close reason |
 | Nothing for the stall threshold while `working` | stalled | `stuck` | `lastEventAt` |
 | Dispatch cancelled by the person (`rex session kill` / `rex block close`) | – | `todo` | the dispatch record is dropped |
@@ -183,6 +192,9 @@ for it exists (see Open questions).
    confirmation there is.
 4. **Complete.** `done` → `in_review`, `finishedAt` set. The session stays: the person can read the pane, and the
    result waits for a look.
+4b. **Interrupt.** The person presses Esc in the pane while the agent works: it reports `idle`, which flips the ticket
+   to `pending` with `message: "interrupted in Rex"`. The dispatch stays live: typing a new message in the pane (or
+   through the board) reports `working` again and the run carries on; cancelling the dispatch still ends it.
 5. **Fail.** `error` → `stuck` with the message; a non-zero `child_exited`, or a block closed while `in_progress` →
    `stuck` with the exit code or the close reason.
 6. **Stall.** No event for the threshold while `working` → `stuck` (the dispatch keeps its `blockId`, so a late
@@ -252,7 +264,8 @@ label is the ticket's (`#12 keep-the-board-in-step` or the like), so the session
   same folder; a new pane splits below that pane (`rex split --split=below`) and a session with no pane gets a window
   (`rex run`); no session working there makes one (`rex new --cwd <folder> -- <agent> …`).
 - `dispatch-watch.ts` — the fold, pure: a block's program status records (OSC 7501) to one phase
-  (`blocked > error > working > done > idle`, ties to the latest record), the lines of `rex events --json` to what
+  (`blocked > error > working > done > idle`, ties to the latest record; `idle` after working or blocked is an
+  interruption, `blocked` with the message `interrupted in Rex`), the lines of `rex events --json` to what
   they say of a block, the ends (exit 0 → done, non-zero → error with its code, the pane closed or the session gone →
   error) and the stall (`DISPATCH_STALL_MS`, 10 minutes of silence while working).
 - `watch.ts` — the listener, a local object of the plugin's server facet, live for the plugin's life: the blocks

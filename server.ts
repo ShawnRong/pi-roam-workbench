@@ -27,6 +27,7 @@ import {
 } from "./contract.ts";
 import { dispatchToRex } from "./dispatch.ts";
 import { DISPATCH_MESSAGE_MAX, isLivePhase, statusForPhase } from "./domain.ts";
+import { materializeIssues } from "./issues.ts";
 import { messages } from "./messages.ts";
 import { workbenchPlugin } from "./plugin.ts";
 import { RexCli } from "./rex.ts";
@@ -61,6 +62,24 @@ type Status = Static<typeof TaskStatusSchema>;
 export default defineFacet((host) => {
 	const rex = new RexCli();
 	serveDispatchWatch(host, rex);
+
+	/**
+	 * Mirrors the board's tickets as Markdown in `folder` for the agent CLIs a dispatch runs, answering each task's
+	 * file relative to the folder; `undefined` when there is no folder or it can't be written (the board never fails a
+	 * write for its mirror: a dispatch then keeps the description in the prompt).
+	 */
+	const mirrorTickets = async (
+		folder: string | undefined,
+		tasks: readonly Task[],
+	): Promise<ReadonlyMap<number, string> | undefined> => {
+		if (folder === undefined || folder.trim() === "") return undefined;
+		try {
+			return (await materializeIssues(folder, tasks)).files;
+		} catch {
+			return undefined;
+		}
+	};
+
 	thingServer(host, TaskKind, {
 		values: [Board],
 		// Holders of version 2 still call `addTask` for the `null` they know: the number goes to version 3's callers.
@@ -93,6 +112,7 @@ export default defineFacet((host) => {
 					}
 					// The number this add took, as the value's transaction gave it: a retried transaction gives the one it kept.
 					let number = 0;
+					let tasks: Task[] = [];
 					await board.update((value) => {
 						const at = now();
 						number = value.nextNumber;
@@ -107,11 +127,14 @@ export default defineFacet((host) => {
 							createdAt: at,
 							updatedAt: at,
 						};
-						return { ...value, tasks: [...value.tasks, next], nextNumber: value.nextNumber + 1 };
+						tasks = [...value.tasks, next];
+						return { ...value, tasks, nextNumber: value.nextNumber + 1 };
 					}, ctx);
+					await mirrorTickets(await projectFolder(workspace, ctx), tasks);
 					return { number };
 				},
 				updateTask: async (patch, ctx) => {
+					let tasks: Task[] = [];
 					await board.update((value) => {
 						const at = now();
 						const index = value.tasks.findIndex((task) => task.number === patch.number);
@@ -143,10 +166,11 @@ export default defineFacet((host) => {
 							startedAt,
 							updatedAt: at,
 						};
-						const tasks = [...value.tasks];
+						tasks = [...value.tasks];
 						tasks[index] = next;
 						return { ...value, tasks };
 					}, ctx);
+					await mirrorTickets(await projectFolder(workspace, ctx), tasks);
 					return null;
 				},
 				saveDispatchTemplates: async ({ templates, defaultTemplate }, ctx) => {
@@ -196,17 +220,20 @@ export default defineFacet((host) => {
 						});
 					}
 					const template = pickTemplate(value, templateId);
-					const prompt = buildDispatchPrompt({ task, template, note });
-					const command = agentCommand(template.agent, prompt);
-					if (command === undefined) {
-						throw invalid("args", `workbench: unknown agent CLI ${template.agent}`, {
-							message: messages.message("unknownAgent", template.agent),
-						});
-					}
 					const cwd = folder?.trim() || (await projectFolder(workspace, ctx));
 					if (cwd === undefined || cwd === "") {
 						throw invalid("args", "workbench: this board is in no project folder", {
 							message: messages.message("noFolder"),
+						});
+					}
+					// The board mirrors its tickets in the folder the agent works in: the prompt names the task's file, and
+					// the description stays inline when the folder can't be written.
+					const files = await mirrorTickets(cwd, value.tasks);
+					const prompt = buildDispatchPrompt({ task, template, note, issueFile: files?.get(number) });
+					const command = agentCommand(template.agent, prompt);
+					if (command === undefined) {
+						throw invalid("args", `workbench: unknown agent CLI ${template.agent}`, {
+							message: messages.message("unknownAgent", template.agent),
 						});
 					}
 					const remembered = value.tasks.flatMap((one) =>
@@ -241,6 +268,7 @@ export default defineFacet((host) => {
 						lastEventAt: at,
 						finishedAt: 0,
 					};
+					let tasks: Task[] = [];
 					await board.update((boardValue) => {
 						const index = boardValue.tasks.findIndex((one) => one.number === number);
 						const existing = boardValue.tasks[index];
@@ -254,10 +282,11 @@ export default defineFacet((host) => {
 								message: messages.message("dispatchBusy"),
 							});
 						}
-						const tasks = [...boardValue.tasks];
+						tasks = [...boardValue.tasks];
 						tasks[index] = { ...existing, dispatch, status: "in_progress", startedAt: at, updatedAt: at };
 						return { ...boardValue, tasks };
 					}, ctx);
+					await mirrorTickets(cwd, tasks);
 					// The listener follows the new block from here on; a failure to register leaves the dispatch as it is.
 					await watch.add(
 						{ board: thing, workspace, number, sessionId: opened.sessionId, blockId: opened.blockId },
@@ -266,6 +295,7 @@ export default defineFacet((host) => {
 					return { sessionId: opened.sessionId, blockId: opened.blockId };
 				},
 				applyDispatch: async ({ number, phase, blockedKind, message, exitCode }, ctx) => {
+					let changed: Task[] | undefined;
 					await board.update((boardValue) => {
 						const at = now();
 						const index = boardValue.tasks.findIndex((one) => one.number === number);
@@ -310,10 +340,12 @@ export default defineFacet((host) => {
 							finishedAt,
 							...(exitCode === undefined ? {} : { exitCode }),
 						};
-						const tasks = [...boardValue.tasks];
-						tasks[index] = { ...task, status, startedAt, updatedAt: at, dispatch: next };
-						return { ...boardValue, tasks };
+						const nextTasks = [...boardValue.tasks];
+						nextTasks[index] = { ...task, status, startedAt, updatedAt: at, dispatch: next };
+						changed = nextTasks;
+						return { ...boardValue, tasks: nextTasks };
 					}, ctx);
+					if (changed !== undefined) await mirrorTickets(await projectFolder(workspace, ctx), changed);
 					return null;
 				},
 				cancelDispatch: async ({ number }, ctx) => {
@@ -337,16 +369,18 @@ export default defineFacet((host) => {
 					} catch {
 						// The pane (or its session) may be gone already: the record goes either way.
 					}
+					let tasks: Task[] | undefined;
 					await board.update((boardValue) => {
 						const at = now();
 						const index = boardValue.tasks.findIndex((one) => one.number === number);
 						const existing = boardValue.tasks[index];
 						if (existing === undefined) return boardValue;
 						const { dispatch: _dropped, ...rest } = existing;
-						const tasks = [...boardValue.tasks];
+						tasks = [...boardValue.tasks];
 						tasks[index] = { ...rest, status: "todo", startedAt: 0, updatedAt: at };
 						return { ...boardValue, tasks };
 					}, ctx);
+					if (tasks !== undefined) await mirrorTickets(await projectFolder(workspace, ctx), tasks);
 					return null;
 				},
 			};

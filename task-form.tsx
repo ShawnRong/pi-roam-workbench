@@ -6,7 +6,7 @@
 // as its source to write; leaving it reads it rendered again. A reader sees it rendered with nothing to press.
 
 import { MarkdownBlock, MarkdownRoot, useMarkdownBlocks } from "@earendil-works/elanor-markdown/react";
-import { Button, Dropdown, Field, Input, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, Dropdown, Field, Input, Notice, Stack, Text } from "@earendil-works/elanor-react";
 import type { Context } from "@earendil-works/pi-roam/v1";
 import {
 	BoltIcon,
@@ -599,9 +599,19 @@ function DispatchBox({ dispatch, write }: { readonly dispatch: DispatchInfo; rea
 						</span>
 					)}
 					{current === undefined ? null : (
-						<span className={styles.dispatchHint} data-task-dispatch-state={current.phase}>
-							{[t(PHASE_LABEL[current.phase]), current.message].filter((part) => part !== "").join(" · ")}
-						</span>
+						<Notice.Root
+							active={current.phase === "starting" || current.phase === "working"}
+							data-task-dispatch-state={current.phase}
+							live={false}
+							semantic={
+								current.phase === "blocked" ? "warning" : current.phase === "error" ? "negative" : "information"
+							}
+						>
+							<Notice.Icon />
+							<Notice.Title>
+								{[t(PHASE_LABEL[current.phase]), current.message].filter((part) => part !== "").join(" · ")}
+							</Notice.Title>
+						</Notice.Root>
 					)}
 					<div className={styles.formActions}>
 						<div className={styles.formError}>

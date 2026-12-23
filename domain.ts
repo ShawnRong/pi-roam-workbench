@@ -66,6 +66,12 @@ export const DISPATCH_NOTE_MAX = 4000;
 export const DISPATCH_MESSAGE_MAX = 1000;
 export const FOLDER_MAX = 1000;
 
+/**
+ * Where in a project folder the board mirrors its tickets as Markdown for the agent CLIs a dispatch runs (relative to
+ * the folder; `issues.ts` writes it, a dispatch's prompt names a ticket's file under it).
+ */
+export const ISSUES_DIR = ".pi-roam/issues";
+
 /** The agent CLIs a dispatch template can run, as the template's picker offers them. */
 export const AGENT_CLIS = [
 	{ id: "claude", label: "Claude Code" },
