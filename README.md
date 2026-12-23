@@ -1,9 +1,18 @@
 # Workbench
 
-A development workflow workbench for Pi Roam: a **Task** board in every project, agent tools for turning conversations into structured tickets, and optional dispatch to coding agent CLIs in Rex.
+A development workflow workbench for Pi Roam: a **Task** board and an **ADR** (Architecture Decision Record) log in every project, agent tools for turning conversations into structured tickets and decisions, and optional dispatch to coding agent CLIs in Rex.
 
 > [!NOTE]
 > **Experimental:** This plugin is still experimental — I'm actively dogfooding it in my own workflow. Expect rough edges and breaking changes as it evolves.
+
+## Design philosophy
+
+Workbench separates **planning & decision memory** from **code execution**:
+
+- **Plan & decide in Pi Roam:** Requirements, structured tickets (`workbench.task`), and lightweight Architecture Decision Records (`workbench.adr`) live in Pi Roam's shared workspace store as the single source of truth.
+- **Implement with any coding agent CLI:** Heavyweight implementation is handed off via [Rex](https://github.com/earendil-works/rex) to your preferred terminal coding agent (**Claude Code**, **Pi**, **Antigravity**, etc.). One-way read-only Markdown mirrors under `<project>/.pi-roam/` let external CLIs read and grep tickets and ADRs directly from disk, while live OSC 7501 status events and interactive replies stream back into the board.
+
+![Workbench design philosophy: plan and decide in Pi Roam, implement with coding agent CLIs in Rex](docs/0-architecture.png)
 
 ## Install
 
@@ -45,6 +54,18 @@ Leaving out `task` defaults to the nearest board coming down to the session (the
 
 On every task write and before dispatch, task content is automatically mirrored as read-only Markdown files under the project folder at `<project>/.pi-roam/issues/` — one file per ticket (e.g. `0007-fix-login.md`) plus an `INDEX.md` overview. `.pi-roam/.gitignore` contains `*` so git stays clean. External coding agent CLIs (Claude Code, Pi, etc.) can read and grep tickets directly from disk while the board's store in Pi Roam remains the source of truth.
 
+## Architecture Decision Records (ADR)
+
+> **Design inspiration:** Inspired by Matt Pocock's [`domain-modeling`](https://github.com/mattpocock/skills) skill and lightweight ADR philosophy — record decisions sparingly, only when all three hold: **hard to reverse**, **surprising without context**, and **the result of a real trade-off**. A single clear paragraph is often enough; optional sections (*Considered Options*, *Consequences*) are added only when they carry genuine value.
+
+Each project workspace automatically receives an **ADR** log (`workbench.adr`), shown alongside **Task** at the top of the project in the coding rail and available from any session's tab `+` menu (`workbench.adr-pane`).
+
+- **Editorial reader & Typora-style writer:** A split master-detail layout with a status-coded decision index on the left and a Markdown reading paper on the right (automatically stacking with a back button in narrow session panes). Supports status filtering (`accepted`, `proposed`, `deprecated`, `superseded`), full-text/code search (`ADR-0001`), clickable `Superseded by` / `Supersedes` links, and in-place Typora-style live Markdown editing.
+- **Agent tools (`workbench__adr__*`):** `list`, `read`, `add`, `update`, and `delete` — instructed with the same 3-criteria lightweight ADR guidelines so agents only propose an ADR when a real architectural trade-off crystallizes.
+- **Local Markdown mirror:** Every write automatically mirrors decisions to `<project>/.pi-roam/adr/` (`0001-slug.md` with YAML `status` / `date` / `updated` frontmatter + `INDEX.md`, covered by `.pi-roam/.gitignore`).
+
+![Architecture Decision Records view](docs/5-adr.png)
+
 ## Dispatching to agent CLIs (Rex)
 
 > **Why Rex instead of Herdr?** Rex is my favorite app for orchestrating multiple coding agent CLIs — I really love its design philosophy.
@@ -66,27 +87,33 @@ For architecture and protocol details, see [docs/rex-dispatch.md](docs/rex-dispa
 | File | What it holds |
 | --- | --- |
 | `plugin.ts` | The maker of the plugin's names (`workbench`). |
-| `contract.ts` | The `workbench.task` kind (tasks, dispatch templates, and methods, versions 1 to 6), its view, and the projects selection. |
-| `contract.web.ts` | The `workbench.pane` side entry token: the Task pane in a session's area. |
+| `contract.ts` | The `workbench.task` kind (versions 1 to 6), the `workbench.adr` kind, their views, and the projects selection. |
+| `contract.web.ts` | The `workbench.pane` (Task) and `workbench.adr-pane` (ADR) side entry tokens in a session's area. |
 | `domain.ts` | Pure board rules: statuses, ordering, counts, search, tokens, elapsed runs, ages, and dispatch template limits. |
-| `labels.ts` | Message keys for statuses, dispatch phases, and blocked kinds. |
+| `adr-domain.ts` | Pure ADR rules: statuses, `ADR-NNNN` formatting, search, excerpts, slugs, and superseding links. |
+| `labels.ts` | Message keys for task statuses, ADR statuses, dispatch phases, and blocked kinds. |
 | `messages.ts` | Localized UI strings (`en`, `de`). |
-| `server.ts` | Server facet: per-board versioned value, task & dispatch methods, and the projects selection. |
-| `agents.ts` | Agent CLI table (Claude Code, Pi) and pure dispatch prompt builder. |
+| `server.ts` | Server facet: per-board and per-ADR-log versioned values, task/dispatch/ADR methods, and the projects selection. |
+| `agents.ts` | Agent CLI table (Claude Code, Pi, Antigravity) and pure dispatch prompt builder. |
 | `issues.ts` | Ticket mirror: file naming, Markdown formatting, `INDEX.md`, and `materializeIssues` for `.pi-roam/issues/`. |
+| `adrs.ts` | ADR mirror: YAML frontmatter Markdown formatting, `INDEX.md`, and `materializeAdrs` for `.pi-roam/adr/`. |
 | `rex.ts` | Rex CLI runner: sessions, blocks, pane folders, program status snapshots, event stream, and binary lookup. |
 | `dispatch.ts` | Rex session selection: reuses a session working in the project folder or creates a new one. |
 | `dispatch-prompt.ts` | Capturing and parsing interactive prompts from dispatched Rex panes. |
 | `dispatch-watch.ts` | Pure fold of OSC 7501 program status records and `rex events --json` into dispatch phases and stalls. |
 | `watch.ts` | Server listener: persisted watched-blocks table, `rex events --all --json` stream, and task status updates. |
-| `worker.ts` | Agent tools on `workbench.task`: `list`, `read`, `add`, `update`, `dispatch`, and `cancel`. |
-| `web.tsx` | Page facet: kind view registration, `KeepTasks` page hold, and `SessionParts` Task pane. |
+| `worker.ts` | Agent tools on `workbench.task` (`list`, `read`, `add`, `update`, `dispatch`, `cancel`) and `workbench.adr` (`list`, `read`, `add`, `update`, `delete`). |
+| `web.tsx` | Page facet: Task & ADR kind view registrations, `KeepWorkbenchThings` page hold, and `SessionParts` panes. |
+| `markdown-editor.tsx` | Shared Typora-style live Markdown editor used by Task tickets and ADR documents. |
 | `task-pane.tsx` | The Task pane shown inside a session's tab area. |
 | `task-screen.tsx` | The Task view: header, List and Board modes, search, Display picker, and card drag-and-drop. |
 | `task-parts.tsx` | Status/agent badges, task cards, and task rows. |
 | `task-form.tsx` | New task and edit task sheets: Markdown editor, Dispatch box, and interactive reply controls. |
 | `dispatch-settings.tsx` | Dispatch settings sheet for managing board templates and the default template. |
-| `task.module.css` | Styles in Elanor design tokens. |
+| `task.module.css` | Task board styles in Elanor design tokens. |
+| `adr-pane.tsx` | The ADR pane shown inside a session's tab area. |
+| `adr-screen.tsx` | The ADR view: split master-detail decision index, reading paper, superseding links, and in-place editor. |
+| `adr.module.css` | ADR reader & writer styles in Elanor design tokens. |
 
 ## Develop
 

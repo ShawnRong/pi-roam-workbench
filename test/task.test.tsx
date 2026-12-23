@@ -18,6 +18,7 @@ import {
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import {
+	AdrKind,
 	type Dispatch,
 	type DispatchPhase,
 	type DispatchTemplate,
@@ -33,8 +34,12 @@ const pi = ids.workspace("pi");
 const project = ids.workspace("p1");
 /** The project's board thing: the Task the page's hold keeps in every project. */
 const board = ids.thing("board", TaskKind);
+/** The project's ADR log thing: the ADR the page's hold keeps in every project. */
+const adrLog = ids.thing("adr-log", AdrKind);
 /** A Task thing already in a project, as an earlier visit (or another page) made it. */
 const taskThing: StandInThing = { thing: board, kind: TaskKind.name, name: "Task", ticks: ["read", "write"] };
+/** An ADR thing already in a project, as an earlier visit (or another page) made it. */
+const adrThing: StandInThing = { thing: adrLog, kind: AdrKind.name, name: "ADR", ticks: ["read", "write"] };
 
 let page: PageStandIns | undefined;
 afterEach(() => {
@@ -89,10 +94,16 @@ async function openedHold(things: readonly StandInThing[] = []): Promise<PageSta
 				kind: ids.kind("pi.things.pi"),
 				name: "Root",
 				children: [
-					{ workspace: project, kind: Project.name, name: "Pi Workbench", makes: [TaskKind.name], things },
+					{
+						workspace: project,
+						kind: Project.name,
+						name: "Pi Workbench",
+						makes: [TaskKind.name, AdrKind.name],
+						things,
+					},
 				],
 			},
-			kinds: [TaskKind],
+			kinds: [TaskKind, AdrKind],
 			workspaceKinds: [Project],
 			selections: [{ selection: Projects, workspace: pi, rows: [project] }],
 			builtIns: ["things"],
@@ -244,18 +255,31 @@ async function opened(
 	return page;
 }
 
-it("makes one Task thing in a project that has none", async () => {
+it("makes one Task and one ADR thing in a project that has none", async () => {
 	page = await openedHold();
-	await waitFor(() => assert.ok(page!.log.calls.length > 0, `a make: ${JSON.stringify(page!.log.calls)}`));
+	await waitFor(() => {
+		const makes = page!.log.calls.filter((call) => call.method === "makeThing");
+		assert.equal(makes.length, 2, `two makes: ${JSON.stringify(makes)}`);
+	});
 	const makes = page.log.calls.filter((call) => call.method === "makeThing");
-	assert.equal(makes.length, 1, "one make");
-	assert.deepEqual(makes[0]?.args, { kind: TaskKind.name, name: "Task", input: {} });
-	assert.equal(makes[0]?.params.workspace, project, "in the project");
+	assert.deepEqual(
+		makes
+			.map((call) => call.args)
+			.sort((a, b) => String((a as { kind: string }).kind).localeCompare(String((b as { kind: string }).kind))),
+		[
+			{ kind: AdrKind.name, name: "ADR", input: {} },
+			{ kind: TaskKind.name, name: "Task", input: {} },
+		],
+	);
+	assert.ok(
+		makes.every((call) => call.params.workspace === project),
+		"in the project",
+	);
 	assert.deepEqual(page.errors, []);
 });
 
-it("makes none where the project already has its Task thing", async () => {
-	page = await openedHold([taskThing]);
+it("makes none where the project already has its Task and ADR things", async () => {
+	page = await openedHold([taskThing, adrThing]);
 	// A make would be the first call the page makes: none comes.
 	await new Promise((settle) => setTimeout(settle, 50));
 	assert.deepEqual(

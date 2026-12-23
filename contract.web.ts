@@ -11,3 +11,9 @@ export const workbenchWeb = plugin("workbench");
  * thing, its `workbench.task` view): one tab, its piece no part of the address (`~side/workbench.pane`).
  */
 export const TaskPane = workbenchWeb.sidePart<undefined>("pane");
+
+/**
+ * The ADR pane, a side entry of `SessionParts` at the ADR log of the project the session works in (the project's ADR
+ * thing, its `workbench.adr` view): one tab, its piece no part of the address (`~side/workbench.adr-pane`).
+ */
+export const AdrPane = workbenchWeb.sidePart<undefined>("adr-pane");

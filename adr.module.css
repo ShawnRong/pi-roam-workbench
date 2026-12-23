@@ -1,0 +1,556 @@
+/* The ADR decision log: editorial master-detail reader and writer; Elanor's semantic tokens only. */
+
+.screen {
+	box-sizing: border-box;
+	container-name: adr-screen;
+	container-type: inline-size;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-block-size: 0;
+	min-inline-size: 0;
+	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-large);
+}
+
+/* Header bar */
+.bar {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-medium);
+	justify-content: space-between;
+	min-inline-size: 0;
+}
+
+.barStart {
+	align-items: baseline;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.title {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-6);
+	margin: 0;
+}
+
+.subtitle {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.barEnd {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.search {
+	flex: 0 1 15rem;
+	inline-size: 15rem;
+	max-inline-size: 100%;
+}
+
+.search input {
+	flex: 1;
+	inline-size: auto;
+	min-inline-size: 0;
+}
+
+/* Status filter strip */
+.filters {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.chipCount {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Empty states */
+.emptyWrap {
+	align-items: center;
+	display: flex;
+	flex: 1;
+	justify-content: center;
+	min-block-size: 0;
+	padding-block: var(--semantic-dimension-space-padding-x-large);
+}
+
+.empty {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-primary);
+	margin: var(--semantic-dimension-space-padding-x-large) 0;
+	text-align: center;
+}
+
+/* Split master-detail workspace */
+.split {
+	display: flex;
+	flex: 1;
+	gap: var(--semantic-dimension-space-gap-large);
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+/* Left decision index rail */
+.index {
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	box-sizing: border-box;
+	display: flex;
+	flex: 0 0 20rem;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-block-size: 0;
+	overflow-y: auto;
+	padding: var(--semantic-dimension-space-padding-small);
+}
+
+.item {
+	align-items: stretch;
+	appearance: none;
+	background: transparent;
+	border: var(--semantic-dimension-border-width-default) solid transparent;
+	border-radius: var(--semantic-dimension-radius-medium);
+	box-sizing: border-box;
+	color: inherit;
+	cursor: pointer;
+	display: flex;
+	flex: none;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	text-align: start;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.item:hover {
+	background: var(--semantic-color-background-canvas);
+	border-color: var(--semantic-color-border-secondary);
+}
+
+.item[data-adr-selected] {
+	background: var(--semantic-color-background-canvas);
+	border-color: var(--semantic-color-border-information);
+}
+
+.item:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+/* Status accent bar on each index card */
+.itemAccent {
+	border-radius: var(--semantic-dimension-radius-full);
+	flex: none;
+	inline-size: 3px;
+	background: var(--semantic-color-border-secondary);
+}
+
+.itemAccent[data-adr-status="accepted"] {
+	background: var(--semantic-color-text-positive);
+}
+
+.itemAccent[data-adr-status="proposed"] {
+	background: var(--semantic-color-text-information);
+}
+
+.itemAccent[data-adr-status="deprecated"] {
+	background: var(--semantic-color-text-warning);
+}
+
+.itemAccent[data-adr-status="superseded"] {
+	background: var(--semantic-color-text-secondary);
+}
+
+.itemBody {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+}
+
+.itemTop {
+	align-items: center;
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	justify-content: space-between;
+}
+
+.code {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-code-secondary);
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+}
+
+.itemTitle {
+	color: var(--semantic-color-text-primary);
+	display: -webkit-box;
+	font: var(--semantic-typography-ui-label);
+	line-clamp: 2;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	margin: 0;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.item[data-adr-status="superseded"] .itemTitle {
+	color: var(--semantic-color-text-secondary);
+}
+
+.itemExcerpt {
+	color: var(--semantic-color-text-secondary);
+	display: -webkit-box;
+	font: var(--semantic-typography-ui-tertiary);
+	line-clamp: 2;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	margin: 0;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.itemFoot {
+	align-items: center;
+	color: var(--semantic-color-text-secondary);
+	display: flex;
+	font: var(--semantic-typography-ui-tertiary);
+	gap: var(--semantic-dimension-space-gap-x-small);
+	justify-content: space-between;
+	margin-block-start: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.itemLinkHint {
+	font: var(--semantic-typography-code-secondary);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Status badges */
+.badge {
+	align-items: center;
+	border-radius: var(--semantic-dimension-radius-full);
+	display: inline-flex;
+	flex: none;
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: 500;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	white-space: nowrap;
+}
+
+.badgeDot {
+	block-size: 6px;
+	border-radius: var(--semantic-dimension-radius-full);
+	display: inline-block;
+	inline-size: 6px;
+	background: currentColor;
+}
+
+.badge[data-adr-status="accepted"] {
+	background: var(--semantic-color-background-fill-secondary-positive);
+	color: var(--semantic-color-text-positive);
+}
+
+.badge[data-adr-status="proposed"] {
+	background: var(--semantic-color-background-fill-secondary-information);
+	color: var(--semantic-color-text-information);
+}
+
+.badge[data-adr-status="deprecated"] {
+	background: var(--semantic-color-background-fill-secondary-warning);
+	color: var(--semantic-color-text-warning);
+}
+
+.badge[data-adr-status="superseded"] {
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* Right reading & writing canvas */
+.readerWrap {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-block-size: 0;
+	min-inline-size: 0;
+	overflow-y: auto;
+}
+
+.backRow {
+	display: none;
+	margin-block-end: var(--semantic-dimension-space-gap-small);
+}
+
+.paper {
+	background: var(--semantic-color-background-canvas);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-large, var(--semantic-dimension-radius-medium));
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	inline-size: 100%;
+	max-inline-size: 52rem;
+	padding: var(--semantic-dimension-space-padding-large) var(--semantic-dimension-space-padding-x-large);
+}
+
+.docTop {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	justify-content: space-between;
+}
+
+.docEyebrow {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.codePill {
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-code-secondary);
+	font-variant-numeric: tabular-nums;
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	white-space: nowrap;
+}
+
+.filePill {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-code-secondary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.docActions {
+	align-items: center;
+	display: flex;
+	flex: none;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.docTitle {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-heading-app-5, var(--semantic-typography-heading-app-6));
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.docMeta {
+	align-items: center;
+	color: var(--semantic-color-text-secondary);
+	display: flex;
+	flex-wrap: wrap;
+	font: var(--semantic-typography-ui-secondary);
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.metaDot {
+	opacity: 0.5;
+}
+
+/* Superseded banner & supersedes chips */
+.supersededBanner {
+	align-items: center;
+	background: var(--semantic-color-background-fill-secondary-warning);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	color: var(--semantic-color-text-warning);
+	display: flex;
+	font: var(--semantic-typography-ui-secondary);
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+}
+
+.supersededLink {
+	appearance: none;
+	background: transparent;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+	font: inherit;
+	font-weight: 500;
+	padding: 0;
+	text-align: start;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.supersedesRow {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.supersedesLabel {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.supersedesLink {
+	appearance: none;
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-primary);
+	cursor: pointer;
+	font: var(--semantic-typography-code-secondary);
+	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.supersedesLink:hover {
+	background: var(--semantic-color-background-fill-secondary-information);
+	border-color: var(--semantic-color-border-information);
+}
+
+.divider {
+	background: var(--semantic-color-border-secondary);
+	block-size: var(--semantic-dimension-border-width-default);
+	border: 0;
+	inline-size: 100%;
+	margin: 0;
+}
+
+/* Editorial Markdown prose */
+.prose {
+	color: var(--semantic-color-text-primary);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-flow-medium, var(--semantic-dimension-space-gap-medium));
+	line-height: 1.65;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.proseEmpty {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-style: italic;
+	margin: 0;
+}
+
+/* Criteria guide box in the New ADR sheet */
+.criteriaBox {
+	background: var(--semantic-color-background-fill-secondary-information);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+}
+
+.criteriaHeading {
+	color: var(--semantic-color-text-information);
+	font: var(--semantic-typography-ui-label);
+}
+
+.criteriaText {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	margin: 0;
+}
+
+/* Editor form (used both in-place on the paper and in the New ADR sheet) */
+.form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+}
+
+.formMeta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.formMeta > * {
+	flex: 1 1 10rem;
+	min-inline-size: 0;
+}
+
+.formActions {
+	align-items: center;
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-small);
+	justify-content: flex-end;
+}
+
+.formError {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+/* Responsive narrow layout (session side pane & narrow viewports): stack index / reader */
+@container adr-screen (max-width: 48rem) {
+	.screen {
+		gap: var(--semantic-dimension-space-gap-small);
+		padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+	}
+
+	.bar {
+		gap: var(--semantic-dimension-space-gap-small);
+	}
+
+	.barEnd {
+		flex: 1 1 100%;
+	}
+
+	.search {
+		flex: 1 1 10rem;
+		inline-size: auto;
+	}
+
+	.index {
+		flex: 1 1 auto;
+		inline-size: 100%;
+	}
+
+	.paper {
+		padding: var(--semantic-dimension-space-padding-medium);
+	}
+
+	.split[data-adr-narrow-open="false"] .readerWrap {
+		display: none;
+	}
+
+	.split[data-adr-narrow-open="true"] .index {
+		display: none;
+	}
+
+	.split[data-adr-narrow-open="true"] .backRow {
+		display: flex;
+	}
+}

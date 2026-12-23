@@ -13,12 +13,18 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { serveSelections, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { nearestDefaults } from "@earendil-works/pi-roam/v1/server/sessions";
+import { materializeAdrs } from "./adrs.ts";
 import { agentCommand, buildDispatchPrompt } from "./agents.ts";
 import {
+	type Adr,
+	AdrKind,
+	AdrLogSchema,
+	type AdrStatusSchema,
 	BoardSchema,
 	type BoardValue,
 	type Dispatch,
 	type DispatchTemplate,
+	EMPTY_ADR_LOG,
 	EMPTY_BOARD,
 	Projects,
 	type Task,
@@ -61,11 +67,21 @@ const Board = workbenchPlugin.thingValue(TaskKind, "data", {
 	},
 });
 
+/** A project's ADR log, one value per ADR thing: the base stores, versions and retires it with the thing. */
+const AdrLog = workbenchPlugin.thingValue(AdrKind, "adr-data", {
+	version: 1,
+	schema: AdrLogSchema,
+	empty: EMPTY_ADR_LOG,
+});
+
 /** Now, as a task keeps its times (milliseconds since the epoch). */
 const now = (): number => Date.now();
 
 /** A task's status, as the methods read it. */
 type Status = Static<typeof TaskStatusSchema>;
+
+/** An ADR's status, as the methods read it. */
+type AdrStatusValue = Static<typeof AdrStatusSchema>;
 
 export default defineFacet((host) => {
 	const rex = new RexCli();
@@ -85,6 +101,19 @@ export default defineFacet((host) => {
 			return (await materializeIssues(folder, tasks)).files;
 		} catch {
 			return undefined;
+		}
+	};
+
+	/**
+	 * Mirrors the project's ADRs as Markdown in `<folder>/.pi-roam/adr/` for coding agent CLIs and editors.
+	 * Never fails a write if the project has no folder or can't be written.
+	 */
+	const mirrorAdrs = async (folder: string | undefined, adrs: readonly Adr[]): Promise<void> => {
+		if (folder === undefined || folder.trim() === "") return;
+		try {
+			await materializeAdrs(folder, adrs);
+		} catch {
+			// Best-effort mirror; the store value remains the source of truth.
 		}
 	};
 
@@ -448,6 +477,132 @@ export default defineFacet((host) => {
 							details: { message: messages.message("rexReplyFailed", detail) },
 						});
 					}
+					return null;
+				},
+			};
+		},
+	});
+	thingServer(host, AdrKind, {
+		values: [AdrLog],
+		implement: ({ thing, workspace, self }) => {
+			const log = AdrLog.at(self, thing);
+			return {
+				adrs: () => self.derive([log.value], ([value]) => value.adrs),
+				nextNumber: () => self.derive([log.value], ([value]) => value.nextNumber),
+				addAdr: async ({ title, status, body, supersededBy }, ctx) => {
+					const trimmed = title.trim();
+					if (trimmed === "") {
+						throw invalid("args", "workbench: an ADR needs a title", {
+							message: messages.message("adrTitleRequired"),
+						});
+					}
+					let number = 0;
+					let adrs: Adr[] = [];
+					await log.update((value) => {
+						const at = now();
+						number = value.nextNumber;
+						const nextStatus: AdrStatusValue = status ?? "accepted";
+						if (supersededBy !== undefined) {
+							if (supersededBy === number) {
+								throw invalid("args", "workbench: an ADR cannot supersede itself", {
+									message: messages.message("adrSupersededSelf"),
+								});
+							}
+							if (!value.adrs.some((one) => one.number === supersededBy)) {
+								throw invalid("args", "workbench: superseding ADR not found", {
+									message: messages.message("adrSupersededMissing"),
+								});
+							}
+						}
+						const next: Adr = {
+							number,
+							title: trimmed,
+							status: nextStatus,
+							body: body ?? "",
+							...(nextStatus === "superseded" && supersededBy !== undefined ? { supersededBy } : {}),
+							createdAt: at,
+							updatedAt: at,
+						};
+						adrs = [...value.adrs, next];
+						return { ...value, adrs, nextNumber: value.nextNumber + 1 };
+					}, ctx);
+					await mirrorAdrs(await projectFolder(workspace, ctx), adrs);
+					return { number };
+				},
+				updateAdr: async (patch, ctx) => {
+					let adrs: Adr[] = [];
+					await log.update((value) => {
+						const at = now();
+						const index = value.adrs.findIndex((one) => one.number === patch.number);
+						const existing = value.adrs[index];
+						if (existing === undefined) {
+							throw invalid("args", "workbench: no ADR with that number", {
+								message: messages.message("adrNotFound"),
+							});
+						}
+						const title = patch.title === undefined ? existing.title : patch.title.trim();
+						if (title === "") {
+							throw invalid("args", "workbench: an ADR needs a title", {
+								message: messages.message("adrTitleRequired"),
+							});
+						}
+						const nextStatus: AdrStatusValue = patch.status ?? existing.status;
+						let nextSupersededBy: number | undefined;
+						if (patch.supersededBy === 0) {
+							nextSupersededBy = undefined;
+						} else if (patch.supersededBy !== undefined) {
+							if (patch.supersededBy === existing.number) {
+								throw invalid("args", "workbench: an ADR cannot supersede itself", {
+									message: messages.message("adrSupersededSelf"),
+								});
+							}
+							if (!value.adrs.some((one) => one.number === patch.supersededBy)) {
+								throw invalid("args", "workbench: superseding ADR not found", {
+									message: messages.message("adrSupersededMissing"),
+								});
+							}
+							nextSupersededBy = patch.supersededBy;
+						} else if (nextStatus === "superseded") {
+							nextSupersededBy = existing.supersededBy;
+						} else {
+							nextSupersededBy = undefined;
+						}
+						const next: Adr = {
+							number: existing.number,
+							title,
+							status: nextStatus,
+							body: patch.body === undefined ? existing.body : patch.body,
+							...(nextStatus === "superseded" && nextSupersededBy !== undefined
+								? { supersededBy: nextSupersededBy }
+								: {}),
+							createdAt: existing.createdAt,
+							updatedAt: at,
+						};
+						adrs = [...value.adrs];
+						adrs[index] = next;
+						return { ...value, adrs };
+					}, ctx);
+					await mirrorAdrs(await projectFolder(workspace, ctx), adrs);
+					return null;
+				},
+				deleteAdr: async ({ number }, ctx) => {
+					let adrs: Adr[] = [];
+					await log.update((value) => {
+						if (!value.adrs.some((one) => one.number === number)) {
+							throw invalid("args", "workbench: no ADR with that number", {
+								message: messages.message("adrNotFound"),
+							});
+						}
+						adrs = value.adrs
+							.filter((one) => one.number !== number)
+							.map((one) => {
+								if (one.supersededBy !== number) return one;
+								const { supersededBy: _dropped, ...rest } = one;
+								return rest;
+							});
+						return { ...value, adrs };
+					}, ctx);
+					await mirrorAdrs(await projectFolder(workspace, ctx), adrs);
 					return null;
 				},
 			};

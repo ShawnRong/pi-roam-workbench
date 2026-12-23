@@ -8,6 +8,7 @@ import {
 	editor,
 	type IdOf,
 	int,
+	method,
 	nul,
 	obj,
 	oneOf,
@@ -18,6 +19,7 @@ import {
 	viewer,
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
+import { ADR_BODY_MAX, ADR_STATUSES, ADR_TITLE_MAX, ADRS_MAX } from "./adr-domain.ts";
 import {
 	AGENT_MAX,
 	BLOCKED_KINDS,
@@ -290,9 +292,94 @@ export type TaskId = IdOf<typeof TaskKind>;
 /** A task board's id as a schema (see `TaskId`). */
 export const TaskId = str<TaskId>();
 
-/** Every project below Pi, by name: the page keeps a Task thing in each (a project's `Task` row). */
+/** Every project below Pi, by name: the page keeps a Task and an ADR thing in each. */
 export const Projects = workbenchPlugin.selection("projects", {
 	kinds: [Project],
 	depth: "below",
 	sort: [{ by: "name", dir: "asc" }],
 });
+
+/** An ADR's lifecycle status, as its field keeps it. */
+export const AdrStatusSchema = oneOf(...ADR_STATUSES);
+
+/** A single Architecture Decision Record in the project's decision log. */
+export const AdrSchema = obj({
+	number: int({ min: 1 }),
+	title: str({ max: ADR_TITLE_MAX }),
+	status: AdrStatusSchema,
+	body: str({ max: ADR_BODY_MAX }),
+	supersededBy: opt(int({ min: 1 })),
+	createdAt: int({ min: 0 }),
+	updatedAt: int({ min: 0 }),
+});
+
+/** An ADR as the decision log keeps it. */
+export type Adr = Static<typeof AdrSchema>;
+
+/** What a project's ADR log keeps: its decisions and the next sequential number. */
+export const AdrLogSchema = obj({
+	adrs: arr(AdrSchema, { max: ADRS_MAX }),
+	nextNumber: int({ min: 1 }),
+});
+
+/** An ADR log value as stored. */
+export type AdrLogValue = Static<typeof AdrLogSchema>;
+
+/** An ADR log before any decision was recorded: the value's `empty`. */
+export const EMPTY_ADR_LOG: AdrLogValue = { adrs: [], nextNumber: 1 };
+
+/** What the ADR view reads: the project's decisions. */
+export const ADR_READ = ["adrs"] as const;
+
+/** An ADR log's view (`workbench.adr`). */
+export const AdrView = workbenchPlugin.view("adr");
+
+/**
+ * A project's Architecture Decision Record log: a thing living in the project workspace, named "ADR" in the rail.
+ * Read reads its decisions; Write adds, edits, and deletes them.
+ */
+export const AdrKind = workbenchPlugin.thing("adr", {
+	version: 1,
+	make: { atLeast: editor },
+	state: {
+		adrs: arr(AdrSchema, { max: ADRS_MAX }),
+		nextNumber: int({ min: 1 }),
+	},
+	methods: {
+		addAdr: method(
+			obj({
+				title: str({ max: ADR_TITLE_MAX }),
+				status: opt(AdrStatusSchema),
+				body: opt(str({ max: ADR_BODY_MAX })),
+				supersededBy: opt(int({ min: 1 })),
+			}),
+			obj({ number: int({ min: 1 }) }),
+		),
+		updateAdr: method(
+			obj({
+				number: int({ min: 1 }),
+				title: opt(str({ max: ADR_TITLE_MAX })),
+				status: opt(AdrStatusSchema),
+				body: opt(str({ max: ADR_BODY_MAX })),
+				/** Pass a positive ADR number to link, or `0` to clear `supersededBy`. */
+				supersededBy: opt(int({ min: 0 })),
+			}),
+			nul(),
+		),
+		deleteAdr: method(obj({ number: int({ min: 1 }) }), nul()),
+	},
+	ticks: {
+		read: { label: messages.message("tickRead"), gives: ["adrs", "nextNumber"], atLeast: viewer },
+		write: {
+			label: messages.message("tickWrite"),
+			gives: ["read", "addAdr", "updateAdr", "deleteAdr"],
+			atLeast: participant,
+		},
+	},
+});
+
+/** An ADR log's id: a thing of `AdrKind`. */
+export type AdrId = IdOf<typeof AdrKind>;
+
+/** An ADR log's id as a schema (see `AdrId`). */
+export const AdrId = str<AdrId>();

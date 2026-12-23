@@ -2,6 +2,19 @@
 
 ### Added
 
+- **Architecture Decision Records (ADR)** (`workbench.adr`, `adr-domain.ts`, `adrs.ts`, `adr-screen.tsx`, `adr-pane.tsx`,
+  `adr.module.css`, `markdown-editor.tsx`): every project workspace automatically gets an **ADR** entry beside **Task**
+  in the coding rail and in any session's tab `+` menu (`workbench.adr-pane`, `keepMounted: true`).
+  - **Editorial document reader & writer:** A responsive master-detail layout with a status-coded decision index on the
+    left (`accepted`, `proposed`, `deprecated`, `superseded`) and a reading paper on the right (stacking cleanly with a
+    back button in narrow session panes). Supports status filter chips, search (`ADR-0001`, `#1`, title or body),
+    clickable `Superseded by` / `Supersedes` navigation links, and in-place Typora-style live Markdown editing
+    (`markdown-editor.tsx`).
+  - **Local Markdown mirror:** Every ADR write (`addAdr`, `updateAdr`, `deleteAdr`) automatically mirrors decisions to
+    `<project>/.pi-roam/adr/` as `0001-slug.md` (with YAML `status` / `date` / `updated` frontmatter) plus `INDEX.md`,
+    reusing `.pi-roam/.gitignore` and cleaning up stale or renamed files.
+  - **Agent tools (`workbench__adr__*`):** `list`, `read`, `add`, `update`, and `delete` under `worker.ts`, guided by
+    lightweight ADR criteria (hard to reverse, surprising without context, result of a real trade-off).
 - Interactive dispatch replies (`dispatch-prompt.ts`, `task-form.tsx`, `rex.ts`): while a dispatched agent is `blocked`,
   the task sheet's Dispatch box reads the Rex pane (`rex capture --trim`), extracts any numbered interactive menu
   (a contiguous `1., 2., …` list with a selection marker `❯`, `>` or `▸`) into clickable option buttons, and lets the
@@ -39,6 +52,8 @@
 
 ### Fixed
 
+- Guarded the page hold (`KeepTask` / `KeepAdr` in `web.tsx`) with a per-host in-flight set (`claimMake`) so React
+  StrictMode double-mounts or hold remounts never create duplicate `Task` or `ADR` entries in a project.
 - Interrupting a dispatched agent in Rex (Esc while it works) now reaches the board: the agent reports program status
   `idle` after `working`/`blocked`, which the listener folds to `blocked` with the message `interrupted in Rex`, moving
   the task to **Pending** instead of leaving it **In progress** until the stall rule fired. `idle` at a fresh start

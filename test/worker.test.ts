@@ -6,7 +6,7 @@ import { after, afterEach, beforeEach, it } from "node:test";
 import { agentTool, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids, type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
 import { KindTools, type SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
-import { TaskKind } from "../contract.ts";
+import { AdrKind, TaskKind } from "../contract.ts";
 import { workbenchPlugin } from "../plugin.ts";
 import workbenchServer from "../server.ts";
 import { pluginCopy, removePluginCopy } from "./plugin-copy.ts";
@@ -42,5 +42,22 @@ it("declares list, read, add, update, dispatch and cancel, with the description 
 		"workbench__task__list",
 		"workbench__task__read",
 		"workbench__task__update",
+	]);
+});
+
+it("declares ADR tools (list, read, add, update, delete) with the ADR guidelines", async () => {
+	const contributed = (await k.worker(S1)).contributions(KindTools);
+	const entry = contributed.flatMap(({ value }) => value).find(({ kind }) => kind === AdrKind.name);
+	assert.ok(entry !== undefined, "the worker facet declares the ADR kind's tools");
+	assert.match(entry.description, /^ADRs: /);
+	assert.match(entry.instructions ?? "", /Hard to reverse/);
+	const names = entry.tools({} as SessionObjects).map(({ name }) => name);
+	assert.deepEqual(names.sort(), ["add", "delete", "list", "read", "update"]);
+	assert.deepEqual(names.map((name) => agentTool(AdrKind.name, name)).sort(), [
+		"workbench__adr__add",
+		"workbench__adr__delete",
+		"workbench__adr__list",
+		"workbench__adr__read",
+		"workbench__adr__update",
 	]);
 });
