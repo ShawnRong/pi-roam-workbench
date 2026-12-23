@@ -1,7 +1,7 @@
 // The Rex side listener of the board's dispatches: one `rex events --all --json` stream and, per watched block, the
 // fold of its program status records (dispatch-watch.ts). A phase that moves changes its task on the board through
 // `applyDispatch` — in progress while the agent works, pending with what it waits for while it is blocked, in review
-// when it is done, stuck on a failure or when it goes quiet while working. The blocks watched live in a table of
+// when it is done, or pending on a failure or when it goes quiet while working. The blocks watched live in a table of
 // their own, so a restart of the server (or a reload of this plugin) reads each block's `program_status` snapshot
 // and carries on.
 

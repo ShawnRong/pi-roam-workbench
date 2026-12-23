@@ -2,6 +2,15 @@
 
 ### Added
 
+- Interactive dispatch replies (`dispatch-prompt.ts`, `task-form.tsx`, `rex.ts`): while a dispatched agent is `blocked`,
+  the task sheet's Dispatch box reads the Rex pane (`rex capture --trim`), extracts any numbered interactive menu
+  (a contiguous `1., 2., …` list with a selection marker `❯`, `>` or `▸`) into clickable option buttons, and lets the
+  person send text or key presses (`enter`, `escape`, `tab`, `up`, `down`, `ctrl+c`, `1`–`9`, including an **Esc**
+  button) directly to the pane via `rex send` and `rex send-key`. `workbench.task` version 6 adds `captureDispatch`
+  under Read and `replyDispatch` under Write; `rex.ts` adds `captureBlock`, `sendText` and `sendKey`.
+- Antigravity CLI (`agy`) as a dispatch agent (`agents.ts`, `domain.ts`), invoked as `agy --prompt-interactive <prompt>`.
+- **Done** status (`done`) on the Task board (with a check icon), reordering the columns to **Todo**, **In Progress**,
+  **Pending**, **In Review** and **Done**.
 - Ticket files for the agent CLIs a dispatch runs (`issues.ts`): the board mirrors its tickets as Markdown in the
   project folder at `.pi-roam/issues/` — each `0007-fix-login.md` with `#number title`, a status line and the
   description, beside an `INDEX.md` listing them — on every task write (`addTask`, `updateTask`, `applyDispatch`,
@@ -11,6 +20,22 @@
   nothing. A dispatch's prompt names the task's file (`.pi-roam/issues/0007-fix-login.md`) and the board's index
   instead of pasting the description, so the agent reads and greps any ticket (the description stays inline when the
   mirror couldn't be written).
+- Updated `README.md` (with screenshots under `docs/`) and `docs/rex-dispatch.md` for the current statuses, Antigravity
+  CLI, tab reuse and interactive dispatch replies.
+
+### Changed
+
+- Merged `stuck` into `pending`: failed or stalled dispatches (`error` phase) now move the task to **Pending** and show
+  a **Failed** badge on the card and row. The board value is version 4 and migrates existing `stuck` tasks to `pending`.
+- Reusing a Rex session (`dispatch.ts`) now opens a new tab (window) in the remembered or folder-matching session
+  instead of splitting a pane below an existing one, and raises the pane probe limit from 24 to 64.
+- `rex.ts` detects a pane's working folder via `block call … process` (foreground, ancestors, then child `cwd`) with a
+  fallback to `block call … pwd`, replacing `com.superlogical.terminal.pwd`.
+
+### Removed
+
+- Removed the **Plan** view tab from the Task screen (`task-screen.tsx`), keeping **List** and **Board** (`board-prefs`
+  stored slot bumped to version 2).
 
 ### Fixed
 

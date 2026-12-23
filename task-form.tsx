@@ -16,9 +16,19 @@ import {
 	useMessages,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
-import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type MouseEvent,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { skillTrigger } from "./agents.ts";
 import type { DispatchTemplate, TASK_READ, TaskKind } from "./contract.ts";
+import { parseDispatchPrompt } from "./dispatch-prompt.ts";
 import {
 	AGENT_MAX,
 	agentCliLabel,
@@ -26,6 +36,8 @@ import {
 	type BoardTask,
 	DESCRIPTION_MAX,
 	DISPATCH_NOTE_MAX,
+	DISPATCH_REPLY_MAX,
+	type DispatchKey,
 	isLivePhase,
 	TASK_STATUSES,
 	type TaskStatus,
@@ -613,6 +625,14 @@ function DispatchBox({ dispatch, write }: { readonly dispatch: DispatchInfo; rea
 							</Notice.Title>
 						</Notice.Root>
 					)}
+					{current !== undefined && current.phase === "blocked" && write !== undefined ? (
+						<DispatchInteractive
+							lastEventAt={current.lastEventAt}
+							message={current.message}
+							number={number}
+							write={write}
+						/>
+					) : null}
 					<div className={styles.formActions}>
 						<div className={styles.formError}>
 							<ErrorLine text={action.error} />
@@ -642,6 +662,132 @@ function DispatchBox({ dispatch, write }: { readonly dispatch: DispatchInfo; rea
 					</div>
 				</>
 			)}
+		</div>
+	);
+}
+
+/**
+ * The interactive prompt controls shown when a dispatched agent is blocked: reads the Rex pane to pull out any
+ * numbered choices as clickable buttons, and lets the person send text or Esc directly to the Rex session.
+ */
+function DispatchInteractive({
+	number,
+	lastEventAt,
+	message,
+	write,
+}: {
+	readonly number: number;
+	readonly lastEventAt: number;
+	readonly message: string;
+	readonly write: TaskWrite;
+}) {
+	const { t } = useMessages(messages);
+	const capture = useAction(write);
+	const reply = useAction(write);
+	const captureOverlap = capture.overlap;
+	const [screen, setScreen] = useState<string | undefined>(undefined);
+	const [draft, setDraft] = useState("");
+	const seq = useRef(0);
+
+	const refresh = useCallback(async () => {
+		const token = ++seq.current;
+		const result = await captureOverlap((ctx) => write.captureDispatch({ number }, ctx));
+		if (token !== seq.current) return;
+		if (result.kind === "done") setScreen(result.value.screen);
+	}, [captureOverlap, number, write]);
+
+	const refreshRef = useRef(refresh);
+	refreshRef.current = refresh;
+
+	// Re-capture only when the task or its blocked prompt actually changes (never on action/write identity churn).
+	useEffect(() => {
+		void number;
+		void lastEventAt;
+		void message;
+		void refreshRef.current();
+	}, [number, lastEventAt, message]);
+
+	const parsed = useMemo(() => parseDispatchPrompt(screen ?? ""), [screen]);
+	const sending = reply.pending;
+
+	const sendKey = async (key: DispatchKey) => {
+		const result = await reply.run((ctx) => write.replyDispatch({ number, key }, ctx));
+		if (result.kind === "done") void refresh();
+	};
+
+	const sendText = async () => {
+		const text = draft.trim();
+		if (text === "") return;
+		const result = await reply.run((ctx) => write.replyDispatch({ number, text, key: "enter" }, ctx));
+		if (result.kind === "done") {
+			setDraft("");
+			void refresh();
+		}
+	};
+
+	return (
+		<div className={styles.dispatchInteractive} data-task-dispatch-interactive="">
+			{parsed.options.length > 0 ? (
+				<div className={styles.dispatchOptions} data-task-dispatch-options="">
+					{parsed.options.map((option) => (
+						<Button
+							className={styles.dispatchOption}
+							data-task-dispatch-option={option.key}
+							disabled={sending}
+							hierarchy={option.selected ? "primary" : "secondary"}
+							key={option.key}
+							onClick={() => void sendKey(option.key)}
+						>
+							{`${option.key}. ${option.label}`}
+						</Button>
+					))}
+				</div>
+			) : screen === undefined && capture.pending ? (
+				<span className={styles.dispatchHint}>{t("dispatchLoadingScreen")}</span>
+			) : null}
+			<div className={styles.dispatchReplyRow} data-task-dispatch-reply-bar="">
+				<Input
+					aria-label={t("dispatchReplyPlaceholder")}
+					className={styles.dispatchReplyInput}
+					data-task-dispatch-reply=""
+					disabled={sending}
+					maxLength={DISPATCH_REPLY_MAX}
+					placeholder={t("dispatchReplyPlaceholder")}
+					value={draft}
+					onChange={(event) => setDraft(event.currentTarget.value)}
+					onKeyDown={(event) => {
+						if (event.key !== "Enter") return;
+						event.preventDefault();
+						void sendText();
+					}}
+				/>
+				<Button
+					data-task-dispatch-send=""
+					disabled={sending || draft.trim() === ""}
+					hierarchy="secondary"
+					pending={sending}
+					onClick={() => void sendText()}
+				>
+					{t("dispatchSend")}
+				</Button>
+				<Button
+					data-task-dispatch-esc=""
+					disabled={sending}
+					hierarchy="tertiary"
+					onClick={() => void sendKey("escape")}
+				>
+					{t("dispatchEsc")}
+				</Button>
+				<Button
+					data-task-dispatch-refresh=""
+					disabled={capture.pending || sending}
+					hierarchy="tertiary"
+					onClick={() => void refresh()}
+				>
+					{t("dispatchRefresh")}
+				</Button>
+			</div>
+			<ErrorLine text={reply.error ?? capture.error} />
 		</div>
 	);
 }

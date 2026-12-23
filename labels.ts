@@ -6,9 +6,9 @@ import type { BlockedKind, DispatchPhase, TaskStatus } from "./domain.ts";
 export const STATUS_LABEL = {
 	todo: "statusTodo",
 	in_progress: "statusInProgress",
-	in_review: "statusInReview",
-	stuck: "statusStuck",
 	pending: "statusPending",
+	in_review: "statusInReview",
+	done: "statusDone",
 } as const satisfies Record<TaskStatus, string>;
 
 /** Each blocked kind's message key. */

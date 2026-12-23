@@ -1,4 +1,4 @@
-/* The task board: its header, the three views, cards and rows; Elanor's tokens only. */
+/* The task board: its header, the two views, cards and rows; Elanor's tokens only. */
 
 .screen {
 	box-sizing: border-box;
@@ -32,7 +32,7 @@
 
 .title {
 	color: var(--semantic-color-text-primary);
-	font: var(--semantic-typography-heading-app-4);
+	font: var(--semantic-typography-heading-app-6);
 	margin: 0;
 }
 
@@ -136,8 +136,8 @@
 	color: var(--semantic-color-text-information);
 }
 
-.statusIcon[data-task-status-icon="stuck"] {
-	color: var(--semantic-color-text-negative);
+.statusIcon[data-task-status-icon="done"] {
+	color: var(--semantic-color-text-positive);
 }
 
 .statusIcon[data-task-status-icon="pending"] {
@@ -174,7 +174,12 @@
 	color: var(--semantic-color-text-information);
 }
 
-.badge[data-task-badge="stuck"] {
+.badge[data-task-badge="done"] {
+	background: var(--semantic-color-background-fill-secondary-positive);
+	color: var(--semantic-color-text-positive);
+}
+
+.badge[data-task-badge="error"] {
 	background: var(--semantic-color-background-fill-secondary-negative);
 	color: var(--semantic-color-text-negative);
 }
@@ -437,57 +442,6 @@
 	min-inline-size: 0;
 }
 
-/* The plan. */
-.plan {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-medium);
-	min-block-size: 0;
-	overflow-y: auto;
-}
-
-.planSection {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
-}
-
-.planHead {
-	align-items: center;
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	padding-inline: var(--semantic-dimension-space-padding-x-small);
-}
-
-.planList {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	list-style: none;
-	margin: 0;
-	padding: 0;
-}
-
-.planRow {
-	align-items: center;
-	appearance: none;
-	background: var(--semantic-color-background-canvas);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	border-radius: var(--semantic-dimension-radius-medium);
-	color: inherit;
-	cursor: pointer;
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-small);
-	inline-size: 100%;
-	padding-block: var(--semantic-dimension-space-padding-x-small);
-	padding-inline: var(--semantic-dimension-space-padding-medium);
-	text-align: start;
-}
-
-.planRow:hover {
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
-}
-
 /* Display's popup/sheet panel. */
 .displayPanel {
 	display: flex;
@@ -612,8 +566,7 @@
 }
 
 .card:focus-visible,
-.row:focus-visible,
-.planRow:focus-visible {
+.row:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
 	outline-offset: 0;
 }
@@ -729,6 +682,37 @@
 .dispatchHint {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
+}
+
+.dispatchInteractive {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.dispatchOptions {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.dispatchOption {
+	justify-content: flex-start;
+	text-align: start;
+	white-space: normal;
+}
+
+.dispatchReplyRow {
+	align-items: center;
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.dispatchReplyInput {
+	flex: 1 1 8rem;
+	min-inline-size: 0;
 }
 
 .templatePick:focus-visible {

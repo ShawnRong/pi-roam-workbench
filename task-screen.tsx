@@ -1,4 +1,4 @@
-// The project's task board: its header (the title, List, Board and Plan, search, Display, New, Settings), the three
+// The project's task board: its header (the title, List and Board, search, Display, New, Settings), the two
 // panels, and the sheets that add or change a task or configure dispatch templates. The board lives in the project's
 // Task thing, so every project keeps its own. A card dragged to another column changes its status, as a writer's
 // change of it in the task's own sheet would.
@@ -39,20 +39,10 @@ import { STATUS_LABEL } from "./labels.ts";
 import { messages } from "./messages.ts";
 import styles from "./task.module.css";
 import { NewTaskForm, TaskForm, type TaskWrite } from "./task-form.tsx";
-import {
-	AgeText,
-	ALL_FIELDS,
-	type CardDrag,
-	RexIcon,
-	type ShownFields,
-	StatusBadge,
-	StatusIcon,
-	TaskCard,
-	TaskRow,
-} from "./task-parts.tsx";
+import { ALL_FIELDS, type CardDrag, RexIcon, type ShownFields, StatusIcon, TaskCard, TaskRow } from "./task-parts.tsx";
 
 /** How the board draws its tasks. */
-type Mode = "list" | "board" | "plan";
+type Mode = "list" | "board";
 
 /** A list's status filter: one status, or every task. */
 type Filter = TaskStatus | "all";
@@ -72,7 +62,7 @@ type BoardPrefs = {
 
 /** Every column and every field shown, before Display changes anything. */
 const DEFAULT_DISPLAY: Display = {
-	columns: { todo: true, in_progress: true, in_review: true, stuck: true, pending: true },
+	columns: { todo: true, in_progress: true, pending: true, in_review: true, done: true },
 	fields: ALL_FIELDS,
 };
 
@@ -82,7 +72,7 @@ const DEFAULT_PREFS: BoardPrefs = {
 	collapsed: [],
 };
 
-const MODES: readonly Mode[] = ["list", "board", "plan"];
+const MODES: readonly Mode[] = ["list", "board"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -127,7 +117,7 @@ function parseBoardPrefs(value: unknown): BoardPrefs | undefined {
 /** Stored page slot for the user's board layout preferences (view mode, visible columns/fields, collapsed groups). */
 const BoardPrefsSlot = workbenchWeb.pageSlot<BoardPrefs>("board-prefs", {
 	initial: DEFAULT_PREFS,
-	stored: { version: 1, parse: parseBoardPrefs },
+	stored: { version: 2, parse: parseBoardPrefs },
 });
 
 /** The sheet's id on the page's sheet stack. */
@@ -215,9 +205,6 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 						</SegmentedControl.Item>
 						<SegmentedControl.Item data-task-tab="board" value="board">
 							{t("tabBoard")}
-						</SegmentedControl.Item>
-						<SegmentedControl.Item data-task-tab="plan" value="plan">
-							{t("tabPlan")}
 						</SegmentedControl.Item>
 					</SegmentedControl.Root>
 				</div>
@@ -312,7 +299,7 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					onMove={moveTask}
 					onOpen={openTask}
 				/>
-			) : mode === "list" ? (
+			) : (
 				<ListPanel
 					collapsed={collapsed}
 					counts={counts}
@@ -326,8 +313,6 @@ export function TaskScreen({ workspace, held }: ThingViewProps<typeof TaskKind, 
 					onFilter={setFilter}
 					onOpen={openTask}
 				/>
-			) : (
-				<PlanPanel display={display} now={now} tasks={searched} onOpen={openTask} />
 			)}
 
 			{sheet.isOpen(SHEET) && editing !== null ? (
@@ -414,7 +399,7 @@ function BoardPanel({
 	const [drop, setDrop] = useState<TaskStatus | null>(null);
 	// How many parts of each column the drag is in: every part of a column it enters counts one (a card inside it
 	// too), so the column is the drop target while the pointer is anywhere in it and stops being one at nothing.
-	const inside = useRef<Record<TaskStatus, number>>({ todo: 0, in_progress: 0, in_review: 0, stuck: 0, pending: 0 });
+	const inside = useRef<Record<TaskStatus, number>>({ todo: 0, in_progress: 0, pending: 0, in_review: 0, done: 0 });
 	const endDrag = () => {
 		setDragging(null);
 		setDrop(null);
@@ -636,60 +621,6 @@ function ListPanel({
 					})}
 				</div>
 			)}
-		</div>
-	);
-}
-
-/** The plan: every visible status as a stage, with what sits in it, in the board's order. */
-function PlanPanel({
-	tasks,
-	now,
-	display,
-	onOpen,
-}: {
-	readonly tasks: readonly BoardTask[];
-	readonly now: number;
-	readonly display: Display;
-	readonly onOpen: (task: BoardTask) => void;
-}) {
-	const { t } = useMessages(messages);
-	const visible = TASK_STATUSES.filter((status) => display.columns[status]);
-	return (
-		<div className={styles.plan} data-task-plan="">
-			{visible.map((status) => {
-				const label = t(STATUS_LABEL[status]);
-				const group = tasksIn(tasks, status);
-				return (
-					<section aria-label={label} className={styles.planSection} data-task-plan-section={status} key={status}>
-						<header className={styles.planHead}>
-							<StatusIcon status={status} />
-							<span className={styles.groupLabel}>{label}</span>
-							<span className={styles.count}>{group.length}</span>
-						</header>
-						{group.length > 0 ? (
-							<ul className={styles.planList}>
-								{group.map((task) => (
-									<li key={task.number}>
-										<button
-											className={styles.planRow}
-											data-task-plan-item={task.number}
-											onClick={() => onOpen(task)}
-											type="button"
-										>
-											<span className={styles.number}>#{task.number}</span>
-											<span className={styles.rowTitle}>{task.title}</span>
-											<StatusBadge now={now} task={task} />
-											<span className={styles.time}>
-												<AgeText at={task.updatedAt} now={now} />
-											</span>
-										</button>
-									</li>
-								))}
-							</ul>
-						) : null}
-					</section>
-				);
-			})}
 		</div>
 	);
 }

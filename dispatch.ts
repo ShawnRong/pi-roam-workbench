@@ -1,7 +1,6 @@
-// Which Rex session a task's agent runs in: the one already working in the project folder gets a new pane (split
-// below a pane there), else the session the board remembers for the folder, else a new session. The board keeps the
-// `sessionId` of every dispatch, so a later dispatch checks those first and then looks through Rex's other sessions for
-// a pane working in the same folder.
+// Which Rex session a task's agent runs in: first a remembered session of the board that is still alive, else any Rex
+// session already working in the project folder, opening a new tab (window) in it; only when no session works in the
+// folder does a dispatch create a new Rex session.
 
 import { type RexRunner, type RexSession, sameFolder } from "./rex.ts";
 
@@ -24,49 +23,44 @@ export interface RexDispatchResult {
 }
 
 /** How many panes one dispatch may ask Rex about when looking for one working in the folder. */
-const PROBE_LIMIT = 24;
+const PROBE_LIMIT = 64;
 
-/** Opens the agent's pane for a task: an existing session for the folder when there is one, else a new session. */
+/** Opens a new tab for the agent in an existing session for the folder when there is one, else creates a new session. */
 export async function dispatchToRex(rex: RexRunner, input: RexDispatchInput): Promise<RexDispatchResult> {
 	const sessions = await rex.listSessions();
 	const alive = new Set(sessions.flatMap((session) => (session.sessionId === "" ? [] : [session.sessionId])));
 	const budget = { left: PROBE_LIMIT };
 	const remembered = unique(input.remembered ?? []).filter((sessionId) => alive.has(sessionId));
 
-	// The board's remembered sessions belong to its folder: reuse one that is still alive, splitting below a pane in
-	// the folder when there is one and opening a window otherwise.
+	// The board's remembered sessions belong to its folder: reuse one that is still alive with a new tab.
 	for (const sessionId of remembered) {
-		const found = await probe(rex, sessionId, input.folder, budget);
 		try {
 			const opened = await rex.openPane({
 				sessionId,
-				...(found.blockId === undefined ? {} : { anchorBlockId: found.blockId }),
 				label: input.label,
 				folder: input.folder,
 				argv: input.argv,
 			});
 			return { sessionId, blockId: opened.blockId, windowId: opened.windowId, reused: true };
 		} catch {
-			// The session went away or refused the split: look further, then open a new session.
+			// The session went away or refused the new tab: look further, then open a new session.
 		}
 	}
 
-	// Any other session with a pane working in the same folder: a new pane beside it, not a new session.
+	// Any other session with a pane working in the same folder: open a new tab in it, not a new session.
 	for (const session of sessions) {
 		if (remembered.includes(session.sessionId)) continue;
-		const found = await probe(rex, session, input.folder, budget);
-		if (!found.inFolder || found.blockId === undefined) continue;
+		if (!(await sessionInFolder(rex, session, input.folder, budget))) continue;
 		try {
 			const opened = await rex.openPane({
 				sessionId: session.sessionId,
-				anchorBlockId: found.blockId,
 				label: input.label,
 				folder: input.folder,
 				argv: input.argv,
 			});
 			return { sessionId: session.sessionId, blockId: opened.blockId, windowId: opened.windowId, reused: true };
 		} catch {
-			// It refused the split: keep looking.
+			// It refused the new tab: keep looking.
 		}
 	}
 
@@ -74,28 +68,26 @@ export async function dispatchToRex(rex: RexRunner, input: RexDispatchInput): Pr
 	return { sessionId: created.sessionId, blockId: created.blockId, windowId: created.windowId, reused: false };
 }
 
-/** What one session says about the folder: whether a pane works in it, and a pane to split below (preferring that one). */
-async function probe(
+/** Whether any pane in `session` is currently working in `folder`. */
+async function sessionInFolder(
 	rex: RexRunner,
-	session: RexSession | string,
+	session: RexSession,
 	folder: string,
 	budget: { left: number },
-): Promise<{ readonly blockId: string | undefined; readonly inFolder: boolean }> {
-	const sessionId = typeof session === "string" ? session : session.sessionId;
+): Promise<boolean> {
 	let blocks: readonly { readonly blockId: string }[];
 	try {
-		blocks = await rex.listBlocks(sessionId);
+		blocks = await rex.listBlocks(session.sessionId);
 	} catch {
-		return { blockId: undefined, inFolder: false };
+		return false;
 	}
-	const first = blocks[0]?.blockId;
 	for (const block of blocks) {
 		if (budget.left <= 0) break;
 		budget.left -= 1;
-		const here = await rex.blockFolder(sessionId, block.blockId);
-		if (here !== undefined && sameFolder(here, folder)) return { blockId: block.blockId, inFolder: true };
+		const here = await rex.blockFolder(session.sessionId, block.blockId);
+		if (here !== undefined && sameFolder(here, folder)) return true;
 	}
-	return { blockId: first, inFolder: false };
+	return false;
 }
 
 function unique(values: readonly string[]): string[] {

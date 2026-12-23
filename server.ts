@@ -26,7 +26,8 @@ import {
 	type TaskStatusSchema,
 } from "./contract.ts";
 import { dispatchToRex } from "./dispatch.ts";
-import { DISPATCH_MESSAGE_MAX, isLivePhase, statusForPhase } from "./domain.ts";
+import { trimCapture } from "./dispatch-prompt.ts";
+import { DISPATCH_CAPTURE_MAX, DISPATCH_MESSAGE_MAX, isLivePhase, statusForPhase } from "./domain.ts";
 import { materializeIssues } from "./issues.ts";
 import { messages } from "./messages.ts";
 import { workbenchPlugin } from "./plugin.ts";
@@ -36,16 +37,23 @@ import { DispatchWatch, serveDispatchWatch } from "./watch.ts";
 /**
  * A board's tasks, next number and dispatch templates, one value per board: the base stores it, versions it and
  * retires it with it. Version 2 adds the dispatch templates and their default; version 3 the dispatch's blocked kind
- * and exit code (both left out of earlier dispatches).
+ * and exit code (both left out of earlier dispatches); version 4 merges `stuck` into `pending` and adds `done`.
  */
 const Board = workbenchPlugin.thingValue(TaskKind, "data", {
-	version: 3,
+	version: 4,
 	schema: BoardSchema,
 	empty: EMPTY_BOARD,
 	migrate: (old, from) => {
 		const before = (typeof old === "object" && old !== null ? old : {}) as Partial<BoardValue>;
+		const rawTasks = Array.isArray(before.tasks) ? before.tasks : [];
+		const tasks =
+			from < 4
+				? rawTasks.map((task) =>
+						(task as { status?: string }).status === "stuck" ? { ...task, status: "pending" as const } : task,
+					)
+				: rawTasks;
 		return {
-			tasks: Array.isArray(before.tasks) ? before.tasks : [],
+			tasks,
 			nextNumber: typeof before.nextNumber === "number" ? before.nextNumber : 1,
 			templates: from >= 2 && Array.isArray(before.templates) ? before.templates : [],
 			defaultTemplate: from >= 2 && typeof before.defaultTemplate === "string" ? before.defaultTemplate : "",
@@ -381,6 +389,65 @@ export default defineFacet((host) => {
 						return { ...boardValue, tasks };
 					}, ctx);
 					if (tasks !== undefined) await mirrorTickets(await projectFolder(workspace, ctx), tasks);
+					return null;
+				},
+				captureDispatch: async ({ number }, ctx) => {
+					const value = await current(ctx);
+					const task = value.tasks.find((one) => one.number === number);
+					if (task === undefined) {
+						throw invalid("args", "workbench: no task with that number", {
+							message: messages.message("taskNotFound"),
+						});
+					}
+					const dispatch = task.dispatch;
+					if (dispatch === undefined) {
+						throw invalid("args", "workbench: this task has no dispatch", {
+							message: messages.message("noDispatchToRead"),
+						});
+					}
+					try {
+						const raw = await rex.captureBlock(dispatch.sessionId, dispatch.blockId);
+						return { screen: trimCapture(raw, DISPATCH_CAPTURE_MAX) };
+					} catch (error) {
+						const detail = error instanceof Error ? error.message : String(error);
+						throw new ChordError({
+							code: "unavailable",
+							message: `workbench: rex failed to capture the dispatch: ${detail}`,
+							details: { message: messages.message("rexCaptureFailed", detail) },
+						});
+					}
+				},
+				replyDispatch: async ({ number, text, key }, ctx) => {
+					const hasText = text !== undefined && text !== "";
+					if (!hasText && key === undefined) {
+						throw invalid("args", "workbench: a reply needs text or a key", {
+							message: messages.message("dispatchReplyRequired"),
+						});
+					}
+					const value = await current(ctx);
+					const task = value.tasks.find((one) => one.number === number);
+					if (task === undefined) {
+						throw invalid("args", "workbench: no task with that number", {
+							message: messages.message("taskNotFound"),
+						});
+					}
+					const dispatch = task.dispatch;
+					if (dispatch === undefined) {
+						throw invalid("args", "workbench: this task has no dispatch", {
+							message: messages.message("noDispatchToRead"),
+						});
+					}
+					try {
+						if (hasText) await rex.sendText(dispatch.sessionId, dispatch.blockId, text);
+						if (key !== undefined) await rex.sendKey(dispatch.sessionId, dispatch.blockId, key);
+					} catch (error) {
+						const detail = error instanceof Error ? error.message : String(error);
+						throw new ChordError({
+							code: "unavailable",
+							message: `workbench: rex failed to send input to the dispatch: ${detail}`,
+							details: { message: messages.message("rexReplyFailed", detail) },
+						});
+					}
 					return null;
 				},
 			};

@@ -10,12 +10,16 @@ import { type FakeRex, fakeRex } from "./fake-rex.ts";
 
 const TASK = { number: 12, title: "Keep the board in step", description: "## Problem Statement\n\nThe board lags." };
 
-it("builds the agent CLI command with its prompt: Claude Code's interactive mode, and Pi", () => {
+it("builds the agent CLI command with its prompt: Claude Code's interactive mode, Pi, and Antigravity", () => {
 	assert.deepEqual(agentCommand("claude", "do it"), {
 		command: "claude",
 		args: ["--permission-mode", "default", "do it"],
 	});
 	assert.deepEqual(agentCommand("pi", "do it"), { command: "pi", args: ["do it"] });
+	assert.deepEqual(agentCommand("agy", "do it"), {
+		command: "agy",
+		args: ["--prompt-interactive", "do it"],
+	});
 	assert.equal(agentCommand("nope", "do it"), undefined);
 });
 
@@ -122,11 +126,14 @@ it("opens a new session when no Rex session works in the folder", async () => {
 	]);
 });
 
-it("reuses the session whose pane works in the same folder: it splits a pane below it", async () => {
+it("reuses the session whose pane works in the same folder (from process.foreground.cwd): opens a new tab", async () => {
 	rex = await fakeRex({
 		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "app" }] }),
 		blocks: JSON.stringify({ blocks: [{ block_id: "block:z", window_id: "window:1" }] }),
-		pwd: JSON.stringify({ pwd: "file:///work/app" }),
+		process: JSON.stringify({
+			child: { pid: 1, name: "login", path: "/usr/bin/login" },
+			foreground: { pid: 2, name: "zsh", path: "/bin/zsh", cwd: "/work/app" },
+		}),
 	});
 	const opened = await dispatchToRex(runnerFor(rex), {
 		folder: "/work/app",
@@ -135,23 +142,66 @@ it("reuses the session whose pane works in the same folder: it splits a pane bel
 	});
 	assert.deepEqual(opened, {
 		sessionId: "session:a",
-		blockId: "block:split",
-		windowId: "window:split",
+		blockId: "block:run",
+		windowId: "window:run",
 		reused: true,
 	});
 	const calls = await rex.calls();
-	const split = calls.find((args) => args[0] === "split");
-	assert.ok(split, `a split: ${JSON.stringify(calls)}`);
-	assert.deepEqual(split.slice(0, 6), ["split", "-s", "session:a", "-b", "block:z", "--split=below"]);
-	assert.ok(split.includes("--cwd") && split.includes("/work/app"), split.join(" "));
-	assert.deepEqual(split.slice(split.indexOf("--json")), ["--json", "--", "pi", "hello"]);
+	const run = calls.find((args) => args[0] === "run");
+	assert.ok(run, `a new tab via run: ${JSON.stringify(calls)}`);
+	assert.deepEqual(run.slice(0, 4), ["run", "-s", "session:a", "--cwd"]);
+	assert.ok(run.includes("/work/app"), run.join(" "));
+	assert.deepEqual(run.slice(run.indexOf("--json")), ["--json", "--", "pi", "hello"]);
+	assert.equal(calls.filter((args) => args[0] === "split").length, 0, "no pane split is made");
 	assert.equal(calls.filter((args) => args[0] === "new").length, 0, "no session is made");
+});
+
+it("falls back to ancestor cwd, then block pwd, when matching a workspace session", async () => {
+	rex = await fakeRex({
+		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "app" }] }),
+		blocks: JSON.stringify({ blocks: [{ block_id: "block:z", window_id: "window:1" }] }),
+		process: JSON.stringify({
+			child: { pid: 1, name: "login", path: "/usr/bin/login" },
+			foreground: { pid: 3, name: "sudo", path: "/usr/bin/sudo" },
+			ancestors: [{ pid: 2, name: "zsh", path: "/bin/zsh", cwd: "/work/app" }],
+		}),
+	});
+	const fromAncestor = await dispatchToRex(runnerFor(rex), {
+		folder: "/work/app",
+		label: "#12 Ancestor",
+		argv: ["pi", "hello"],
+	});
+	assert.equal(fromAncestor.reused, true);
+	assert.equal(fromAncestor.sessionId, "session:a");
+	await rex.close();
+
+	rex = await fakeRex({
+		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "app" }] }),
+		blocks: JSON.stringify({ blocks: [{ block_id: "block:z", window_id: "window:1" }] }),
+		pwd: JSON.stringify({ pwd: "file:///work/app" }),
+	});
+	const fromPwd = await dispatchToRex(runnerFor(rex), {
+		folder: "/work/app",
+		label: "#12 Pwd fallback",
+		argv: ["pi", "hello"],
+	});
+	assert.equal(fromPwd.reused, true);
+	assert.equal(fromPwd.sessionId, "session:a");
+	const calls = await rex.calls();
+	assert.ok(
+		calls.some((args) => args[0] === "block" && args[1] === "call" && args.at(-1) === "pwd"),
+		`falls back to block call pwd: ${JSON.stringify(calls)}`,
+	);
 });
 
 it("leaves a session working in another folder alone and makes a new session", async () => {
 	rex = await fakeRex({
 		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "other" }] }),
 		blocks: JSON.stringify({ blocks: [{ block_id: "block:z", window_id: "window:1" }] }),
+		process: JSON.stringify({
+			child: { pid: 1, name: "login", path: "/work/app" },
+			foreground: { pid: 2, name: "zsh", path: "/bin/zsh", cwd: "/work/other" },
+		}),
 		pwd: JSON.stringify({ pwd: "/work/other" }),
 	});
 	const opened = await dispatchToRex(runnerFor(rex), { folder: "/work/app", label: "#1 App", argv: ["pi", "hi"] });
@@ -160,7 +210,7 @@ it("leaves a session working in another folder alone and makes a new session", a
 	assert.ok((await rex.calls()).some((args) => args[0] === "new"));
 });
 
-it("checks the sessions the board remembers first, splitting below their pane", async () => {
+it("checks the sessions the board remembers first, opening a new tab in them", async () => {
 	rex = await fakeRex({
 		sessions: JSON.stringify({
 			sessions: [
@@ -179,16 +229,17 @@ it("checks the sessions the board remembers first, splitting below their pane", 
 	});
 	assert.equal(opened.reused, true);
 	assert.equal(opened.sessionId, "session:old");
-	assert.equal(opened.blockId, "block:split");
+	assert.equal(opened.blockId, "block:run");
 	const calls = await rex.calls();
 	assert.equal(
-		calls.some((args) => args[0] === "split" && args.includes("session:old")),
+		calls.some((args) => args[0] === "run" && args.includes("session:old")),
 		true,
 	);
-	assert.equal(calls.filter((args) => args[0] === "split").length, 1, "no other session is tried");
+	assert.equal(calls.filter((args) => args[0] === "run").length, 1, "no other session is tried");
+	assert.equal(calls.filter((args) => args[0] === "split").length, 0, "no split is made");
 });
 
-it("opens a new window in a remembered session that has no pane to split", async () => {
+it("opens a new tab in a remembered session that has no panes left", async () => {
 	rex = await fakeRex({
 		sessions: JSON.stringify({ sessions: [{ session_id: "session:old", label: "app" }] }),
 		blocks: JSON.stringify({ blocks: [] }),

@@ -30,6 +30,9 @@ export function agentCommand(agent: string, prompt: string): AgentCommand | unde
 			return { command: "claude", args: ["--permission-mode", "default", prompt] };
 		case "pi":
 			return { command: "pi", args: [prompt] };
+		case "agy":
+			// Antigravity's interactive CLI: `--prompt-interactive` runs the initial prompt and keeps the session open.
+			return { command: "agy", args: ["--prompt-interactive", prompt] };
 		default:
 			return undefined;
 	}

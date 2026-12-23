@@ -55,14 +55,14 @@ const TASKS_DESCRIPTION =
 /** How to use the tools, on demand (`api("workbench__task")`): what a board is, and the ticket an `add` writes. */
 const TASKS_INSTRUCTIONS = [
 	"A task board is the workbench's board of a project (or of a workspace above its sessions): a numbered list of " +
-		"tasks, each with a title, a status (todo, in_progress, in_review, stuck, pending), an agent and a Markdown " +
+		"tasks, each with a title, a status (todo, in_progress, pending, in_review, done), an agent and a Markdown " +
 		"description that is the ticket itself. People see the same board in the coding rail and in a session's Task pane.",
 	`The board comes down to your session: ${agentTool(TaskKind.name, "list")} reads its tasks, ${agentTool(TaskKind.name, "read")} one ` +
 		`task with its description, ${agentTool(TaskKind.name, "add")} adds one and ${agentTool(TaskKind.name, "update")} changes one. ` +
 		"`task` names the board to act on; left out, they take the nearest board coming down to the session.",
 	"When the person has settled what they want in this conversation, turn it into a task: call `add` with all its " +
 		"fields. `title` is short and imperative. `status` is `todo` (not started), `in_progress` (being worked on), " +
-		"`in_review` (waiting for a look), `stuck`, or `pending` (waiting on someone else). `agent` names who works on " +
+		"`pending` (waiting on a person or failed), `in_review` (waiting for a look), or `done` (completed). `agent` names who works on " +
 		"it, when someone is named. `description` is the ticket: write it from what is already in the conversation, " +
 		"without interviewing the person again, in the workbench's template — Problem Statement, Solution, User Stories " +
 		'(a numbered list, each "As an <actor>, I want a <feature>, so that <benefit>"), Implementation Decisions, ' +
@@ -72,9 +72,8 @@ const TASKS_INSTRUCTIONS = [
 	"How a dispatched task runs: `dispatch` hands it to an agent CLI (Claude Code, Pi, …) in a Rex pane, built from " +
 		"the board's dispatch templates — pick one with `template`, or leave it out for the board's default — with an " +
 		"optional `note` for that run alone. Its status then follows what the agent reports: `in_progress` while it " +
-		"works, `pending` with the question or permission it waits for, `in_review` when it is done, `stuck` when it " +
-		"failed or went quiet. `read` shows the dispatch record (its phase and message); `cancel` ends a live " +
-		"dispatch and puts the task back in `todo`.",
+		"works, `pending` when it waits on a person or failed/went quiet, `in_review` when it is done. `read` shows the " +
+		"dispatch record (its phase and message); `cancel` ends a live dispatch and puts the task back in `todo`.",
 ].join("\n");
 
 /** Where a board's id comes from: the `task` parameter's description, as `api("workbench__task")` shows it. */
@@ -87,7 +86,7 @@ const BOARD = `\`task\` is a board's id from ${agentTool(Workspace.name, "things
 const SUMMARY_FIELDS = {
 	number: described(int({ min: 1 }), "The task's number on the board: pass it to read and update."),
 	title: described(str(), "Its title."),
-	status: described(TaskStatusSchema, "Its status: todo, in_progress, in_review, stuck or pending."),
+	status: described(TaskStatusSchema, "Its status: todo, in_progress, pending, in_review or done."),
 	agent: described(str(), "Who works on it; empty when nobody is named."),
 	tokens: described(int({ min: 0 }), "What its last run cost, in tokens."),
 	startedAt: described(
@@ -339,7 +338,7 @@ function dispatch(here: SessionObjects["here"]) {
 			"Dispatches one task of a task board to an agent CLI (Claude Code, Pi, …) in a Rex pane: `number` says which " +
 			"task, `template` picks one of the board's dispatch templates (left out, the board's default), `note` adds " +
 			"words for this dispatch alone. The task moves to `in_progress` with its dispatch record and its status then " +
-			"follows the agent: `pending` while it waits on a person, `in_review` when done, `stuck` when it failed. A " +
+			"follows the agent: `pending` while it waits on a person or when it failed, `in_review` when done. A " +
 			"task already dispatched is refused. Answers `{ sessionId, blockId }`, the pane it runs in. " +
 			BOARD,
 		parameters: obj({

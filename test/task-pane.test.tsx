@@ -81,6 +81,8 @@ async function opened(at: { readonly thing?: boolean } = {}): Promise<PageStandI
 			dispatchTask: async () => ({ sessionId: "session:s", blockId: "block:b" }),
 			applyDispatch: async () => null,
 			cancelDispatch: async () => null,
+			captureDispatch: async () => ({ screen: "" }),
+			replyDispatch: async () => null,
 		})),
 	];
 	const place: StandInPlace = {

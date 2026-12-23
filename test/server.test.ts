@@ -79,9 +79,9 @@ it("updates a task, starting its run when it moves into progress and clearing it
 		assert.equal(running[0]?.agent, "Insighter");
 		assert.ok((running[0]?.startedAt ?? 0) > 0, "moving into progress starts its run");
 
-		await ref.updateTask!({ number: 1, status: "stuck" }, ctx);
-		const stuck = await until(ref.tasks!, (tasks) => tasks[0]?.status === "stuck", within("the stuck task", ctx));
-		assert.equal(stuck[0]?.startedAt, 0, "a task that stopped running keeps no start");
+		await ref.updateTask!({ number: 1, status: "done" }, ctx);
+		const done = await until(ref.tasks!, (tasks) => tasks[0]?.status === "done", within("the done task", ctx));
+		assert.equal(done[0]?.startedAt, 0, "a task that stopped running keeps no start");
 
 		await ref.updateTask!({ number: 1, status: "in_progress" }, ctx);
 		const restarted = await until(
@@ -132,10 +132,13 @@ const TEMPLATE: DispatchTemplate = {
 	prompt: "Run the tests.",
 };
 
-/** Puts the faux `rex` on `PATH` with its answers for the duration of `work`, then restores the environment. */
+/** Puts the faux `rex` on `REX_BIN_DIR` and `PATH` with its answers for the duration of `work`, then restores the environment. */
 async function withRex<T>(answer: FakeRex, work: () => Promise<T>): Promise<T> {
 	const saved = { ...process.env };
-	Object.assign(process.env, answer.env, { PATH: `${answer.dir}:${process.env.PATH ?? ""}` });
+	Object.assign(process.env, answer.env, {
+		REX_BIN_DIR: answer.dir,
+		PATH: `${answer.dir}:${process.env.PATH ?? ""}`,
+	});
 	try {
 		return await work();
 	} finally {
@@ -209,7 +212,7 @@ it("dispatches a task: opens the agent in Rex with the template's prompt, and mo
 			);
 			return started;
 		});
-		assert.deepEqual(answer, { sessionId: "session:a", blockId: "block:split" });
+		assert.deepEqual(answer, { sessionId: "session:a", blockId: "block:run" });
 		const [task] = await until(
 			ref.tasks!,
 			(tasks) => tasks[0]?.dispatch !== undefined,
@@ -220,18 +223,18 @@ it("dispatches a task: opens the agent in Rex with the template's prompt, and mo
 		assert.equal(task?.dispatch?.agent, "claude");
 		assert.equal(task?.dispatch?.template, TEMPLATE.id);
 		assert.equal(task?.dispatch?.sessionId, "session:a");
-		assert.equal(task?.dispatch?.blockId, "block:split");
-		assert.equal(task?.dispatch?.windowId, "window:split");
+		assert.equal(task?.dispatch?.blockId, "block:run");
+		assert.equal(task?.dispatch?.windowId, "window:run");
 		assert.equal(task?.dispatch?.phase, "starting");
 		assert.ok((task?.dispatch?.dispatchedAt ?? 0) > 0);
 		assert.equal(task?.dispatch?.finishedAt, 0);
 
 		const calls = await rex!.calls();
-		const split = calls.find((args) => args[0] === "split");
-		assert.ok(split, `a split into the session working in the folder: ${JSON.stringify(calls)}`);
-		assert.deepEqual(split.slice(0, 6), ["split", "-s", "session:a", "-b", "block:z", "--split=below"]);
-		assert.ok(split.includes("--cwd") && split.includes("/work/app"));
-		const command = split.slice(split.indexOf("--") + 1);
+		const run = calls.find((args) => args[0] === "run");
+		assert.ok(run, `a new tab in the session working in the folder: ${JSON.stringify(calls)}`);
+		assert.deepEqual(run.slice(0, 4), ["run", "-s", "session:a", "--cwd"]);
+		assert.ok(run.includes("/work/app"));
+		const command = run.slice(run.indexOf("--") + 1);
 		assert.deepEqual(command.slice(0, 3), ["claude", "--permission-mode", "default"]);
 		const prompt = command[3] ?? "";
 		assert.ok(prompt.startsWith("/pstack:poteto-mode\n\n#1 Keep the board in step"), prompt);
@@ -313,7 +316,7 @@ function statusLine(sessionId: string, blockId: string, record: Record<string, u
 	});
 }
 
-/** A faux rex whose stream reports the given lines, with a session and a pane the dispatch splits into. */
+/** A faux rex whose stream reports the given lines, with a session that the dispatch opens a tab in. */
 function rexReporting(events: readonly string[], status = '{"records":[]}'): Promise<FakeRex> {
 	return fakeRex({
 		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "app" }] }),
@@ -328,14 +331,14 @@ function rexReporting(events: readonly string[], status = '{"records":[]}'): Pro
 it("follows the agent's program status: blocked is pending with its message, done is in review", async () => {
 	rex = await rexReporting(
 		[
-			statusLine("session:a", "block:split", { state: "working", app: "claude-code" }),
-			statusLine("session:a", "block:split", {
+			statusLine("session:a", "block:run", { state: "working", app: "claude-code" }),
+			statusLine("session:a", "block:run", {
 				state: "blocked",
 				kind: "permission",
 				msg: "approve Write: /work/app/hello.txt",
 				app: "claude-code",
 			}),
-			statusLine("session:a", "block:split", { state: "done", app: "claude-code" }),
+			statusLine("session:a", "block:run", { state: "done", app: "claude-code" }),
 		],
 		JSON.stringify({ records: [{ state: "working", app: "claude-code" }] }),
 	);
@@ -371,10 +374,10 @@ it("follows the agent's program status: blocked is pending with its message, don
 it("follows a person interrupting the agent in Rex: pending as interrupted, then back to progress on a new message", async () => {
 	rex = await rexReporting(
 		[
-			statusLine("session:a", "block:split", { state: "working", app: "claude-code" }),
-			statusLine("session:a", "block:split", { state: "idle", app: "claude-code" }),
-			statusLine("session:a", "block:split", { state: "working", app: "claude-code" }),
-			statusLine("session:a", "block:split", { state: "done", app: "claude-code" }),
+			statusLine("session:a", "block:run", { state: "working", app: "claude-code" }),
+			statusLine("session:a", "block:run", { state: "idle", app: "claude-code" }),
+			statusLine("session:a", "block:run", { state: "working", app: "claude-code" }),
+			statusLine("session:a", "block:run", { state: "done", app: "claude-code" }),
 		],
 		JSON.stringify({ records: [{ state: "working", app: "claude-code" }] }),
 	);
@@ -404,9 +407,9 @@ it("follows a person interrupting the agent in Rex: pending as interrupted, then
 	});
 });
 
-it("fails a dispatch when its program exits non-zero: stuck with the exit code", async () => {
+it("fails a dispatch when its program exits non-zero: pending with the exit code", async () => {
 	rex = await rexReporting([
-		statusLine("session:a", "block:split", { state: "working" }),
+		statusLine("session:a", "block:run", { state: "working" }),
 		JSON.stringify({
 			type: "session_event",
 			payload: {
@@ -414,7 +417,7 @@ it("fails a dispatch when its program exits non-zero: stuck with the exit code",
 				event: {
 					type: "block_event",
 					payload: {
-						block_id: "block:split",
+						block_id: "block:run",
 						creator_name: "com.superlogical.terminal",
 						name: "child_exited",
 						payload: { exit_code: 3, error: "exit status 3" },
@@ -432,22 +435,26 @@ it("fails a dispatch when its program exits non-zero: stuck with the exit code",
 		await until(ref.tasks!, (tasks) => tasks.length === 1, within("the task", ctx));
 		await withRex(rex!, async () => {
 			await ref.dispatchTask!({ number: 1, folder: "/work/app" }, ctx);
-			const stuck = await until(ref.tasks!, (tasks) => tasks[0]?.status === "stuck", within("the failed task", ctx));
-			assert.equal(stuck[0]?.dispatch?.phase, "error");
-			assert.equal(stuck[0]?.dispatch?.message, "exit code 3");
-			assert.equal(stuck[0]?.dispatch?.exitCode, 3);
+			const failed = await until(
+				ref.tasks!,
+				(tasks) => tasks[0]?.status === "pending" && tasks[0]?.dispatch?.phase === "error",
+				within("the failed task", ctx),
+			);
+			assert.equal(failed[0]?.dispatch?.phase, "error");
+			assert.equal(failed[0]?.dispatch?.message, "exit code 3");
+			assert.equal(failed[0]?.dispatch?.exitCode, 3);
 		});
 	});
 });
 
 it("fails a dispatch whose pane closes while the agent works, and lets the task be dispatched again", async () => {
 	rex = await rexReporting([
-		statusLine("session:a", "block:split", { state: "working" }),
+		statusLine("session:a", "block:run", { state: "working" }),
 		JSON.stringify({
 			type: "session_event",
 			payload: {
 				session_id: "session:a",
-				event: { type: "block_closed", payload: { block_id: "block:split", reason: "request" } },
+				event: { type: "block_closed", payload: { block_id: "block:run", reason: "request" } },
 			},
 		}),
 	]);
@@ -460,9 +467,13 @@ it("fails a dispatch whose pane closes while the agent works, and lets the task 
 		await until(ref.tasks!, (tasks) => tasks.length === 1, within("the task", ctx));
 		await withRex(rex!, async () => {
 			await ref.dispatchTask!({ number: 1, folder: "/work/app" }, ctx);
-			const stuck = await until(ref.tasks!, (tasks) => tasks[0]?.status === "stuck", within("the closed task", ctx));
-			assert.equal(stuck[0]?.dispatch?.phase, "error");
-			assert.equal(stuck[0]?.dispatch?.message, "the pane closed");
+			const failed = await until(
+				ref.tasks!,
+				(tasks) => tasks[0]?.status === "pending" && tasks[0]?.dispatch?.phase === "error",
+				within("the closed task", ctx),
+			);
+			assert.equal(failed[0]?.dispatch?.phase, "error");
+			assert.equal(failed[0]?.dispatch?.message, "the pane closed");
 			// The block is no longer watched: the task can be dispatched again.
 			const again = await ref.dispatchTask!({ number: 1, folder: "/work/app" }, ctx);
 			assert.equal(again.sessionId, "session:a");
@@ -507,7 +518,55 @@ it("cancels a dispatch: closes the block, drops the record and puts the task bac
 			assert.equal(back[0]?.startedAt, 0);
 			const closed = (await rex!.calls()).find((args) => args[0] === "block" && args[1] === "close");
 			assert.ok(closed, "the pane is closed");
-			assert.ok(closed.includes("block:split"), "the dispatch's own pane");
+			assert.ok(closed.includes("block:run"), "the dispatch's own pane");
+		});
+	});
+});
+
+it("captures a dispatched Rex pane and sends keys or text replies back to it", async () => {
+	const prompt = [
+		" Read file",
+		" Do you want to proceed?",
+		" ❯ 1. Yes",
+		"   2. Yes, allow during this session",
+		"   3. No",
+	].join("\n");
+	rex = await fakeRex({
+		sessions: JSON.stringify({ sessions: [{ session_id: "session:a", label: "app" }] }),
+		blocks: JSON.stringify({ blocks: [{ block_id: "block:z", window_id: "window:1" }] }),
+		pwd: JSON.stringify({ pwd: "/work/app" }),
+		capture: `\n\n${prompt}\n\n`,
+	});
+	const ann = await k.person("Ann");
+	const board = await k.thingIn(k.pi, "Task");
+	await k.role(k.pi, board, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, board, async (ref, ctx) => {
+		await ref.addTask!({ title: "Approve prompt" }, ctx);
+		await ref.saveDispatchTemplates!({ templates: [TEMPLATE], defaultTemplate: TEMPLATE.id }, ctx);
+		await until(ref.tasks!, (tasks) => tasks.length === 1, within("the task", ctx));
+		await refused(ref.captureDispatch!({ number: 1 }, ctx), "invalid", "noDispatchToRead");
+		await refused(ref.replyDispatch!({ number: 1 }, ctx), "invalid", "dispatchReplyRequired");
+		await withRex(rex!, async () => {
+			await ref.dispatchTask!({ number: 1, folder: "/work/app" }, ctx);
+			await until(ref.tasks!, (tasks) => tasks[0]?.dispatch !== undefined, within("the dispatched task", ctx));
+			const captured = await ref.captureDispatch!({ number: 1 }, ctx);
+			assert.equal(captured.screen, prompt);
+			await ref.replyDispatch!({ number: 1, key: "2" }, ctx);
+			await ref.replyDispatch!({ number: 1, text: "use option B", key: "enter" }, ctx);
+			const calls = await rex!.calls();
+			assert.deepEqual(
+				calls.find((args) => args[0] === "capture"),
+				["capture", "-s", "session:a", "-b", "block:run", "--trim"],
+			);
+			const keys = calls.filter((args) => args[0] === "send-key");
+			assert.deepEqual(keys, [
+				["send-key", "-s", "session:a", "-b", "block:run", "2"],
+				["send-key", "-s", "session:a", "-b", "block:run", "enter"],
+			]);
+			assert.deepEqual(
+				calls.find((args) => args[0] === "send"),
+				["send", "-s", "session:a", "-b", "block:run", "--", "use option B"],
+			);
 		});
 	});
 });

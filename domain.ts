@@ -3,7 +3,7 @@
 // the contract, the server and the page all read this.
 
 /** A task's status, in the order the board's columns and the list's filters run. */
-export const TASK_STATUSES = ["todo", "in_progress", "in_review", "stuck", "pending"] as const;
+export const TASK_STATUSES = ["todo", "in_progress", "pending", "in_review", "done"] as const;
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
@@ -32,11 +32,10 @@ export function statusForPhase(phase: DispatchPhase): TaskStatus {
 		case "working":
 			return "in_progress";
 		case "blocked":
+		case "error":
 			return "pending";
 		case "done":
 			return "in_review";
-		case "error":
-			return "stuck";
 	}
 }
 
@@ -64,7 +63,30 @@ export const TEMPLATE_SKILLS_MAX = 20;
 export const TEMPLATES_MAX = 40;
 export const DISPATCH_NOTE_MAX = 4000;
 export const DISPATCH_MESSAGE_MAX = 1000;
+export const DISPATCH_CAPTURE_MAX = 16_000;
+export const DISPATCH_REPLY_MAX = 4000;
 export const FOLDER_MAX = 1000;
+
+/** The keys a person may press in a dispatched Rex pane from the task sheet (`rex send-key`). */
+export const DISPATCH_KEYS = [
+	"enter",
+	"escape",
+	"tab",
+	"up",
+	"down",
+	"ctrl+c",
+	"1",
+	"2",
+	"3",
+	"4",
+	"5",
+	"6",
+	"7",
+	"8",
+	"9",
+] as const;
+
+export type DispatchKey = (typeof DISPATCH_KEYS)[number];
 
 /**
  * Where in a project folder the board mirrors its tickets as Markdown for the agent CLIs a dispatch runs (relative to
@@ -76,6 +98,7 @@ export const ISSUES_DIR = ".pi-roam/issues";
 export const AGENT_CLIS = [
 	{ id: "claude", label: "Claude Code" },
 	{ id: "pi", label: "Pi" },
+	{ id: "agy", label: "Antigravity" },
 ] as const;
 
 /** The id of an agent CLI a template names (see `AGENT_CLIS`). */
@@ -126,7 +149,7 @@ export function tasksIn(tasks: readonly BoardTask[], status: TaskStatus): BoardT
 
 /** How many tasks each status holds: one number for every status, zero where it has none. */
 export function statusCounts(tasks: readonly BoardTask[]): Record<TaskStatus, number> {
-	const counts = { todo: 0, in_progress: 0, in_review: 0, stuck: 0, pending: 0 } as Record<TaskStatus, number>;
+	const counts = { todo: 0, in_progress: 0, pending: 0, in_review: 0, done: 0 } as Record<TaskStatus, number>;
 	for (const task of tasks) counts[task.status]++;
 	return counts;
 }

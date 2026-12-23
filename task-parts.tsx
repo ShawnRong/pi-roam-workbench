@@ -38,7 +38,7 @@ export function RexIcon() {
 	);
 }
 
-/** A status's mark: a dotted ring before work, a running ring in progress, a clock in review, a warning when stuck, a pause ring when pending. */
+/** A status's mark: a dotted ring before work, a running ring in progress, a pause ring when pending, a clock in review, a check when done. */
 export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 	return (
 		<span className={styles.statusIcon} data-task-status-icon={status}>
@@ -58,6 +58,11 @@ export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 						<circle cx="8" cy="8" opacity="0.25" r="5.8" stroke="currentColor" strokeWidth="1.8" />
 						<path d="M8 2.2A5.8 5.8 0 0 1 13.8 8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
 					</>
+				) : status === "pending" ? (
+					<>
+						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
+						<path d="M6.4 5.6v4.8M9.6 5.6v4.8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.7" />
+					</>
 				) : status === "in_review" ? (
 					<>
 						<circle cx="8" cy="8" fill="currentColor" r="6" />
@@ -68,15 +73,16 @@ export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 							strokeWidth="1.5"
 						/>
 					</>
-				) : status === "pending" ? (
-					<>
-						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
-						<path d="M6.4 5.6v4.8M9.6 5.6v4.8" stroke="currentColor" strokeLinecap="round" strokeWidth="1.7" />
-					</>
 				) : (
 					<>
-						<circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.8" />
-						<path d="M8 4.8v3.9M8 11.2h.01" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" />
+						<circle cx="8" cy="8" fill="currentColor" r="6" />
+						<path
+							d="M5.4 8.2 7.2 10l3.5-3.8"
+							stroke="var(--semantic-color-background-canvas)"
+							strokeLinecap="round"
+							strokeLinejoin="round"
+							strokeWidth="1.6"
+						/>
 					</>
 				)}
 			</svg>
@@ -84,16 +90,19 @@ export function StatusIcon({ status }: { readonly status: TaskStatus }) {
 	);
 }
 
-/** A task's status pill: "Running 16s" while it runs, the blocked reason when pending, else its status's word. */
+/** A task's status pill: "Running 16s" while it runs, "Failed" or the blocked reason when pending, else its status's word. */
 export function StatusBadge({ task, now }: { readonly task: BoardTask; readonly now: number }) {
 	const { t } = useMessages(messages);
+	const failed = task.status === "pending" && task.dispatch?.phase === "error";
 	const text = isRunning(task)
 		? t("runningFor", formatElapsed(now - task.startedAt))
-		: task.status === "pending" && task.dispatch?.blockedKind !== undefined
-			? t(BLOCKED_LABEL[task.dispatch.blockedKind])
-			: t(STATUS_LABEL[task.status]);
+		: failed
+			? t("dispatchPhaseError")
+			: task.status === "pending" && task.dispatch?.blockedKind !== undefined
+				? t(BLOCKED_LABEL[task.dispatch.blockedKind])
+				: t(STATUS_LABEL[task.status]);
 	return (
-		<span className={styles.badge} data-task-badge={task.status}>
+		<span className={styles.badge} data-task-badge={failed ? "error" : task.status}>
 			{text}
 		</span>
 	);
@@ -168,8 +177,10 @@ export function TaskCard({
 	readonly onOpen: (task: BoardTask) => void;
 	readonly drag: CardDrag | undefined;
 }) {
-	// On the board, the column already names the status; only show a pill when it carries live/blocked info.
-	const showBadge = isRunning(task) || (task.status === "pending" && task.dispatch?.blockedKind !== undefined);
+	// On the board, the column already names the status; only show a pill when it carries live/blocked/failed info.
+	const showBadge =
+		isRunning(task) ||
+		(task.status === "pending" && (task.dispatch?.blockedKind !== undefined || task.dispatch?.phase === "error"));
 	const showTokens = fields.tokens && task.tokens > 0;
 	const showFoot = showTokens || fields.updated;
 	return (

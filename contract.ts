@@ -22,9 +22,12 @@ import {
 	AGENT_MAX,
 	BLOCKED_KINDS,
 	DESCRIPTION_MAX,
+	DISPATCH_CAPTURE_MAX,
+	DISPATCH_KEYS,
 	DISPATCH_MESSAGE_MAX,
 	DISPATCH_NOTE_MAX,
 	DISPATCH_PHASES,
+	DISPATCH_REPLY_MAX,
 	FOLDER_MAX,
 	TASK_STATUSES,
 	TEMPLATE_ID_MAX,
@@ -64,6 +67,9 @@ export type DispatchPhase = Static<typeof DispatchPhaseSchema>;
 
 /** Why a blocked agent waits: a permission prompt, a question, or a sign-in. */
 export const BlockedKindSchema = oneOf(...BLOCKED_KINDS);
+
+/** A key a person may press in a dispatched Rex pane (`rex send-key`). */
+export const DispatchKeySchema = oneOf(...DISPATCH_KEYS);
 
 /** A task's dispatch: the Rex session and block running an agent CLI for it, and what that run last said. */
 export const DispatchSchema = obj({
@@ -215,7 +221,7 @@ const TaskKindV4 = TaskKindV3.evolve((e) =>
  * the task, and `cancelDispatch`, which ends a live dispatch and drops its record. Both run behind Write: the server's
  * listener applies the phases, an agent or a person may cancel one.
  */
-export const TaskKind = TaskKindV4.evolve((e) =>
+const TaskKindV5 = TaskKindV4.evolve((e) =>
 	e
 		.addMethod(
 			"applyDispatch",
@@ -238,6 +244,42 @@ export const TaskKind = TaskKindV4.evolve((e) =>
 				"dispatchTask",
 				"applyDispatch",
 				"cancelDispatch",
+			],
+		}),
+);
+
+/**
+ * Version 6: `captureDispatch` reads the dispatched Rex pane's current screen (`rex capture --trim`) and
+ * `replyDispatch` sends text or a key press back to that pane (`rex send` / `rex send-key`), so a person can answer
+ * interactive prompts directly from the task sheet.
+ */
+export const TaskKind = TaskKindV5.evolve((e) =>
+	e
+		.addMethod(
+			"captureDispatch",
+			obj({ number: int({ min: 1 }) }),
+			obj({ screen: str({ max: DISPATCH_CAPTURE_MAX }) }),
+		)
+		.addMethod(
+			"replyDispatch",
+			obj({
+				number: int({ min: 1 }),
+				text: opt(str({ max: DISPATCH_REPLY_MAX })),
+				key: opt(DispatchKeySchema),
+			}),
+			nul(),
+		)
+		.changeTick("read", { gives: ["tasks", "nextNumber", "templates", "defaultTemplate", "captureDispatch"] })
+		.changeTick("write", {
+			gives: [
+				"read",
+				"addTask",
+				"updateTask",
+				"saveDispatchTemplates",
+				"dispatchTask",
+				"applyDispatch",
+				"cancelDispatch",
+				"replyDispatch",
 			],
 		}),
 );

@@ -112,7 +112,11 @@ async function openedHold(things: readonly StandInThing[] = []): Promise<PageSta
 async function opened(
 	tasks: readonly Task[] = [],
 	ticks: readonly string[] = ["read", "write"],
-	preset: { readonly templates?: readonly DispatchTemplate[]; readonly defaultTemplate?: string } = {},
+	preset: {
+		readonly templates?: readonly DispatchTemplate[];
+		readonly defaultTemplate?: string;
+		readonly screen?: string;
+	} = {},
 ): Promise<PageStandIns> {
 	let current = [...tasks];
 	let next = Math.max(0, ...current.map((one) => one.number)) + 1;
@@ -150,6 +154,8 @@ async function opened(
 				values.set(current);
 				return null;
 			},
+			captureDispatch: async () => ({ screen: preset.screen ?? "" }),
+			replyDispatch: async () => null,
 			addTask: async (args: { title: string; status?: Task["status"]; agent?: string; description?: string }) => {
 				const at = Date.now();
 				const made: Task = {
@@ -277,10 +283,10 @@ it("draws the board: a column per status, cards with their number, title, run, t
 	const columns = [...document.querySelectorAll("[data-task-column]")].map((column) =>
 		column.getAttribute("data-task-column"),
 	);
-	assert.deepEqual(columns, ["todo", "in_progress", "in_review", "stuck", "pending"]);
+	assert.deepEqual(columns, ["todo", "in_progress", "pending", "in_review", "done"]);
 	assert.equal(document.querySelector('[data-task-count="todo"]')?.textContent, "1");
 	assert.equal(document.querySelector('[data-task-count="in_progress"]')?.textContent, "1");
-	assert.equal(document.querySelector('[data-task-count="stuck"]')?.textContent, "0");
+	assert.equal(document.querySelector('[data-task-count="done"]')?.textContent, "0");
 
 	const progress = document.querySelector('[data-task-column="in_progress"]');
 	const card = progress?.querySelector('[data-task-card="1"]');
@@ -399,22 +405,22 @@ it("adds a task from New and from a column's +, and the board shows it", async (
 	await waitFor(() => assert.equal(document.querySelector("[data-task-new-title]"), null));
 
 	// A column's + starts the sheet in that column's status.
-	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-column-add="stuck"]')!);
+	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-column-add="pending"]')!);
 	const second = await waitFor(() => {
 		const field = document.querySelector<HTMLInputElement>("[data-task-new-title]");
 		assert.ok(field);
 		return field;
 	});
 	assert.ok(
-		(document.querySelector("[data-task-status-pick=new]")?.textContent ?? "").includes("Stuck"),
+		(document.querySelector("[data-task-status-pick=new]")?.textContent ?? "").includes("Pending"),
 		"the sheet starts in the column's status",
 	);
 	await on.user.type(second, "Blocked task");
 	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-new-submit]")!);
 	await waitFor(() => assert.equal(on.log.calls.filter((call) => call.method === "addTask").length, 2));
 	const adds = on.log.calls.filter((call) => call.method === "addTask");
-	assert.equal((adds[1]?.args as { status?: string }).status, "stuck");
-	await waitFor(() => assert.ok(document.querySelector('[data-task-column="stuck"] [data-task-card="2"]')));
+	assert.equal((adds[1]?.args as { status?: string }).status, "pending");
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="pending"] [data-task-card="2"]')));
 	assert.deepEqual(on.errors, []);
 });
 
@@ -500,7 +506,7 @@ it("opens a task's sheet, changes its title and status and saves it", async () =
 	await on.user.type(title, "renamed");
 
 	await on.user.click(document.querySelector<HTMLButtonElement>('[data-task-status-pick="edit"]')!);
-	await on.user.click(await on.screen.findByRole("option", { name: "Stuck" }));
+	await on.user.click(await on.screen.findByRole("option", { name: "Done" }));
 	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-save]")!);
 	await waitFor(() => {
 		const update = on.log.calls.find((call) => call.method === "updateTask");
@@ -508,12 +514,12 @@ it("opens a task's sheet, changes its title and status and saves it", async () =
 		assert.deepEqual(update.args, {
 			number: 1,
 			title: "renamed",
-			status: "stuck",
+			status: "done",
 			agent: "",
 			description: "",
 		});
 	});
-	await waitFor(() => assert.ok(document.querySelector('[data-task-column="stuck"] [data-task-card="1"]')));
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="done"] [data-task-card="1"]')));
 	assert.deepEqual(on.errors, []);
 });
 
@@ -541,7 +547,7 @@ it("shows a Viewer the tasks plain: no New, no + and no Save", async () => {
 	assert.deepEqual(on.errors, []);
 });
 
-it("plans every status as a stage, and Display turns columns and fields on and off", async () => {
+it("turns columns and fields on and off with Display, and distinguishes failed dispatches in Pending", async () => {
 	const now = Date.now();
 	const on = await opened([
 		task({
@@ -552,12 +558,31 @@ it("plans every status as a stage, and Display turns columns and fields on and o
 			startedAt: now - 8_000,
 			updatedAt: now,
 		}),
+		task({
+			number: 2,
+			title: "broken run",
+			status: "pending",
+			updatedAt: now,
+			dispatch: {
+				agent: "claude",
+				template: "default",
+				sessionId: "session:1",
+				blockId: "block:1",
+				windowId: "window:1",
+				phase: "error",
+				message: "exit code 1",
+				dispatchedAt: now - 5_000,
+				lastEventAt: now,
+				finishedAt: now,
+				exitCode: 1,
+			},
+		}),
 	]);
-	await on.user.click(await on.screen.findByRole("button", { name: "Plan" }));
-	await waitFor(() => assert.ok(document.querySelector("[data-task-plan]")));
-	assert.ok(document.querySelector('[data-task-plan-section="in_progress"] [data-task-plan-item="1"]'));
+	await waitFor(() => assert.ok(document.querySelector('[data-task-column="pending"] [data-task-card="2"]')));
+	const failedBadge = document.querySelector('[data-task-card="2"] [data-task-badge="error"]');
+	assert.equal(failedBadge?.textContent, "Failed");
+	assert.equal(document.querySelector('[data-task-tab="plan"]'), null);
 
-	await on.user.click(await on.screen.findByRole("button", { name: "Board" }));
 	await on.user.click(await on.screen.findByRole("button", { name: "Display" }));
 	await on.user.click(
 		await waitFor(() => {
@@ -648,6 +673,7 @@ it("saves the dispatch templates from Settings: agent CLI, skills, extra prompt 
 	});
 	await on.user.type(name, "Pstack");
 	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-template-agent]")!);
+	assert.ok(await on.screen.findByRole("option", { name: "Antigravity" }));
 	await on.user.click(await on.screen.findByRole("option", { name: "Pi" }));
 	await on.user.type(
 		document.querySelector<HTMLInputElement>("[data-task-template-skills]")!,
@@ -800,5 +826,78 @@ it("cancels a live dispatch from the task's sheet and puts the task back in todo
 		assert.deepEqual(cancelled.args, { number: 1 });
 	});
 	await waitFor(() => assert.ok(document.querySelector('[data-task-column="todo"] [data-task-card="1"]')));
+	assert.deepEqual(on.errors, []);
+});
+
+it("renders a blocked Rex prompt in the task sheet and sends option, text and Esc replies", async () => {
+	const templates: DispatchTemplate[] = [
+		{ id: "tpl-claude", name: "Claude default", agent: "claude", skills: [], prompt: "" },
+	];
+	const screen = [
+		" Read file",
+		" Read(/work/app/README.md)",
+		" Do you want to proceed?",
+		" ❯ 1. Yes",
+		"   2. Yes, allow reading from /work/app during this session",
+		"   3. No",
+	].join("\n");
+	const blocked = task({
+		number: 1,
+		title: "Approve prompt",
+		status: "pending",
+		dispatch: dispatched("blocked", {
+			blockedKind: "permission",
+			message: "approve Read: /work/app/README.md",
+		}),
+	});
+	const on = await opened([blocked], ["read", "write"], {
+		templates,
+		defaultTemplate: "tpl-claude",
+		screen,
+	});
+	await on.user.click(
+		await waitFor(() => {
+			const card = document.querySelector<HTMLButtonElement>('[data-task-card="1"]');
+			assert.ok(card);
+			return card;
+		}),
+	);
+	const option2 = await waitFor(() => {
+		const btn = document.querySelector<HTMLButtonElement>('[data-task-dispatch-option="2"]');
+		assert.ok(btn, "the parsed option button is rendered");
+		return btn;
+	});
+	assert.equal(option2.textContent, "2. Yes, allow reading from /work/app during this session");
+	// Does not keep re-capturing in a loop once settled (React StrictMode may run the mount effect twice).
+	const capturesBefore = on.log.calls.filter((one) => one.method === "captureDispatch").length;
+	await new Promise((settle) => setTimeout(settle, 40));
+	assert.equal(
+		on.log.calls.filter((one) => one.method === "captureDispatch").length,
+		capturesBefore,
+		"does not loop captureDispatch after settling",
+	);
+
+	await on.user.click(option2);
+	await waitFor(() => {
+		const call = on.log.calls.find((one) => one.method === "replyDispatch");
+		assert.ok(call);
+		assert.deepEqual(call.args, { number: 1, key: "2" });
+	});
+
+	const input = document.querySelector<HTMLInputElement>("[data-task-dispatch-reply]")!;
+	await on.user.type(input, "proceed with caution");
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-dispatch-send]")!);
+	await waitFor(() => {
+		const calls = on.log.calls.filter((one) => one.method === "replyDispatch");
+		assert.equal(calls.length, 2);
+		assert.deepEqual(calls[1]?.args, { number: 1, text: "proceed with caution", key: "enter" });
+	});
+
+	await on.user.click(document.querySelector<HTMLButtonElement>("[data-task-dispatch-esc]")!);
+	await waitFor(() => {
+		const calls = on.log.calls.filter((one) => one.method === "replyDispatch");
+		assert.equal(calls.length, 3);
+		assert.deepEqual(calls[2]?.args, { number: 1, key: "escape" });
+	});
 	assert.deepEqual(on.errors, []);
 });

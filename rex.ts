@@ -1,6 +1,6 @@
 // The Rex side of a dispatch: the `rex` CLI read and written through `node:child_process` — the sessions Rex has,
-// the panes of one and where they work (a session already working in the project folder gets a new pane there),
-// opening the agent's pane (a new session when none works there), and following it afterwards: the program status
+// the panes of one and where they work (a session already working in the project folder gets a new tab there),
+// opening the agent's tab (a new session when none works there), and following it afterwards: the program status
 // snapshot, the event stream, and ending a block or a session.
 
 import { execFile, spawn } from "node:child_process";
@@ -82,6 +82,12 @@ export interface RexRunner {
 	programStatus(sessionId: string, blockId: string): Promise<RexStatusRecord[]>;
 	/** Follows every event of the server (`rex events --all --json`); the stream runs until `stop`. */
 	events(handlers: RexEventsHandlers): RexEvents;
+	/** Reads a terminal pane's screen and scrollback (`rex capture --trim`). */
+	captureBlock(sessionId: string, blockId: string): Promise<string>;
+	/** Types exact text into a terminal pane (`rex send`). */
+	sendText(sessionId: string, blockId: string, text: string): Promise<void>;
+	/** Presses a key in a terminal pane (`rex send-key`). */
+	sendKey(sessionId: string, blockId: string, key: string): Promise<void>;
 	/** Closes a block, ending its program (`rex block close`). */
 	closeBlock(sessionId: string, blockId: string): Promise<void>;
 	/** Destroys a session and everything in it (`rex session kill`). */
@@ -147,15 +153,14 @@ export class RexCli implements RexRunner {
 
 	async blockFolder(sessionId: string, blockId: string): Promise<string | undefined> {
 		try {
-			const stdout = await this.#cli([
-				"block",
-				"call",
-				"-s",
-				sessionId,
-				"-b",
-				blockId,
-				"com.superlogical.terminal.pwd",
-			]);
+			const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "process"]);
+			const found = folderFromProcess(stdout);
+			if (found !== undefined) return found;
+		} catch {
+			// Not a terminal pane, or `process` is unavailable: fall through to `pwd`.
+		}
+		try {
+			const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "pwd"]);
 			return folderFromOutput(stdout);
 		} catch {
 			// Not a terminal pane, or the pane is gone: it just works nowhere we can read.
@@ -296,6 +301,18 @@ export class RexCli implements RexRunner {
 		};
 	}
 
+	async captureBlock(sessionId: string, blockId: string): Promise<string> {
+		return await this.#cli(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+	}
+
+	async sendText(sessionId: string, blockId: string, text: string): Promise<void> {
+		await this.#cli(["send", "-s", sessionId, "-b", blockId, "--", text]);
+	}
+
+	async sendKey(sessionId: string, blockId: string, key: string): Promise<void> {
+		await this.#cli(["send-key", "-s", sessionId, "-b", blockId, key]);
+	}
+
 	async closeBlock(sessionId: string, blockId: string): Promise<void> {
 		await this.#cli(["block", "close", "-s", sessionId, blockId]);
 	}
@@ -378,7 +395,28 @@ function normalizeFolder(path: string): string {
 	return trimmed;
 }
 
-/** The working directory in what `com.superlogical.terminal.pwd` printed: plain text, a JSON string, or an object. */
+/** The working directory in what `block call … process` printed: foreground, then nearest ancestor, then child. */
+function folderFromProcess(stdout: string): string | undefined {
+	const text = stdout.trim();
+	if (text === "") return undefined;
+	let value: unknown;
+	try {
+		value = JSON.parse(text) as unknown;
+	} catch {
+		return undefined;
+	}
+	const one = record(value);
+	if (one === undefined) return undefined;
+	for (const proc of [one.foreground, ...arrayOf(one.ancestors), one.child]) {
+		const fields = record(proc);
+		const cwd = fields === undefined ? undefined : stringField(fields, "cwd");
+		const path = cwd === undefined ? undefined : pathText(cwd);
+		if (path !== undefined) return normalizeFolder(path);
+	}
+	return undefined;
+}
+
+/** The working directory in what `block call … pwd` printed: plain text, a JSON string, or an object. */
 function folderFromOutput(stdout: string): string | undefined {
 	const text = stdout.trim();
 	if (text === "") return undefined;
