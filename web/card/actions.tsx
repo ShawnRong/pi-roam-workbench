@@ -6,7 +6,7 @@ import type { Context, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Menu, MoreHorizIcon, useLinks, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { ABANDONED, type Card, type CardId, type Status } from "../../contract.ts";
 import { messages } from "../../messages.ts";
-import { inColumn, isAbandoned, markOf, takesPlace } from "../../shared/cards.ts";
+import { graphOf, inColumn, isAbandoned, markOf, takesPlace } from "../../shared/cards.ts";
 import type { BoardHeld } from "../board-hold.ts";
 
 export type Run = (call: (ctx: Context) => Promise<unknown>) => void;
@@ -21,6 +21,7 @@ export function mayMove(card: Card, to: Status, held: BoardHeld): boolean {
 		return manage !== undefined && card.stage !== "done" && (card.job === null || card.job.kind === "pr");
 	if (card.job !== null && card.stage !== to.stage) return false;
 	if (card.stage === to.stage) return true;
+	if (graphOf(byIdOf(held)).hasChildren(card.id)) return false;
 	switch (to.stage) {
 		case "working":
 			return card.stage === "backlog" ? markOf(card, byIdOf(held)) !== "blocked" : card.stage === "review";
@@ -29,7 +30,7 @@ export function mayMove(card: Card, to: Status, held: BoardHeld): boolean {
 		case "done":
 			return manage !== undefined && (card.stage !== "backlog" || card.worker !== "agent");
 		case "backlog":
-			return card.stage !== "done" && card.dispatch === null && card.branch === "";
+			return card.stage !== "done" && card.dispatch === null && card.worktree === "";
 	}
 }
 
@@ -39,9 +40,11 @@ export function isFull(held: BoardHeld): boolean {
 	return held.data.cards.filter((card) => takesPlace(card, byId)).length >= held.data.atOnce;
 }
 
+const EMPTY_BY_ID: ReadonlyMap<CardId, Card> = new Map();
 const maps = new WeakMap<readonly Card[], ReadonlyMap<CardId, Card>>();
 export function byIdOf(held: BoardHeld): ReadonlyMap<CardId, Card> {
 	const cards = held.data.cards;
+	if (cards === undefined) return EMPTY_BY_ID;
 	let map = maps.get(cards);
 	if (map === undefined) {
 		map = new Map(cards.map((card) => [card.id, card]));
@@ -57,6 +60,7 @@ export function CardMenu({
 	workspace,
 	board,
 	onArchive,
+	onEdit,
 	className,
 }: {
 	held: BoardHeld;
@@ -65,30 +69,36 @@ export function CardMenu({
 	workspace: WorkspaceId;
 	board: ThingId;
 	onArchive: (card: Card) => void;
+	onEdit?: (() => void) | undefined;
 	className?: string | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const links = useLinks();
 	const { write, manage } = held.can;
 	const { statuses } = held.data.info;
-	const mark = markOf(card, byIdOf(held));
+	const byId = byIdOf(held);
+	const mark = markOf(card, byId);
+	const isParent = graphOf(byId).hasChildren(card.id);
 	const column = inColumn(held.data.cards, card.status);
 	const at = column.findIndex((each) => each.id === card.id);
 	const items: { key: string; label: string; act: () => void }[] = [];
 	const add = (key: string, label: string, act: () => void) => items.push({ key, label, act });
 	if (write !== undefined && !card.archived) {
-		if (card.autoStart && card.stage === "backlog")
-			add("unqueue", t("unqueue"), () =>
-				run((ctx) => write.change({ card: card.id, change: { autoStart: false } }, ctx)),
-			);
-		else if (card.stage === "backlog" && mark !== "blocked" && card.job === null)
-			add("start", t(card.worker === "agent" && isFull(held) ? "queue" : "start"), () =>
-				run((ctx) => write.start({ card: card.id }, ctx)),
-			);
-		if (card.stage === "backlog" && mark === "blocked" && card.worker === "agent" && !card.autoStart)
-			add("later", t("startLater"), () =>
-				run((ctx) => write.change({ card: card.id, change: { autoStart: true } }, ctx)),
-			);
+		if (onEdit !== undefined) add("edit", t("editTask"), onEdit);
+		if (!isParent) {
+			if (card.autoStart && card.stage === "backlog")
+				add("unqueue", t("unqueue"), () =>
+					run((ctx) => write.change({ card: card.id, change: { autoStart: false } }, ctx)),
+				);
+			else if (card.stage === "backlog" && mark !== "blocked" && card.job === null)
+				add("start", t(card.worker === "agent" && isFull(held) ? "queue" : "start"), () =>
+					run((ctx) => write.start({ card: card.id }, ctx)),
+				);
+			if (card.stage === "backlog" && mark === "blocked" && card.worker === "agent" && !card.autoStart)
+				add("later", t("startLater"), () =>
+					run((ctx) => write.change({ card: card.id, change: { autoStart: true } }, ctx)),
+				);
+		}
 		if (card.run === "busy" || (card.job !== null && card.job.step !== "publishing" && card.job.step !== "removing"))
 			add("stop", t("stop"), () => run((ctx) => write.stop({ card: card.id }, ctx)));
 		for (const status of statuses)

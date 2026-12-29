@@ -39,8 +39,10 @@ import {
 	CardFile,
 	CardId,
 	CardV1,
+	CardV2,
 	ChangeCount,
 	Config,
+	ConfigV1,
 	Entry,
 	FIRST_CONFIG,
 	FIRST_STATUSES,
@@ -120,7 +122,7 @@ export type StoredNote = Static<typeof StoredNote>;
 const oneCard = { board: BoardId, card: CardId };
 
 export const BoardStore = workbenchPlugin.local("store", {
-	version: 4,
+	version: 5,
 	params: {},
 	members: {
 		boards: queries(StoredBoard, { all: obj({}), one: obj({ board: BoardId }) }),
@@ -193,14 +195,25 @@ const BoardsV1 = workbenchPlugin.table("boards", {
 		workspace: WorkspaceId,
 		owner: PersonId,
 		location: json(nullable(Location), { version: 1 }),
-		config: json(Config, { version: 1 }),
+		config: json(ConfigV1, { version: 1 }),
 		statuses: json(arr(Status), { version: 1 }),
 		numbered: int(),
 	},
 	key: ["board"],
 });
 
-const Boards = evolveTable(BoardsV1, (t) => t.add("atOnce", int({ default: AT_ONCE })));
+const BoardsV2 = evolveTable(BoardsV1, (t) => t.add("atOnce", int({ default: AT_ONCE })));
+
+const Boards = evolveTable(BoardsV2, (t) =>
+	t.json(
+		"config",
+		json(Config, {
+			version: 2,
+			// V1 configs lack optional role-card fields on templates (`summary`, `owns`, `doesNotOwn`, `needsApproval`).
+			migrate: (old) => old as Config,
+		}),
+	),
+);
 
 /** Version 1, as first stored before `dispatch.pane` was added: never changed. */
 const CardsV1 = workbenchPlugin.table("cards", {
@@ -215,13 +228,29 @@ const CardsV1 = workbenchPlugin.table("cards", {
 	key: ["board", "card"],
 });
 
-const Cards = evolveTable(CardsV1, (t) =>
+const CardsV2 = evolveTable(CardsV1, (t) =>
+	t.json(
+		"body",
+		json(CardV2, {
+			version: 2,
+			// V1 cards differ only by lacking the optional `dispatch.pane` field.
+			migrate: (old) => old as Static<typeof CardV2>,
+		}),
+	),
+);
+
+const Cards = evolveTable(CardsV2, (t) =>
 	t.json(
 		"body",
 		json(Card, {
-			version: 2,
-			// V1 cards differ only by lacking the optional `dispatch.pane` field.
-			migrate: (old) => old as Card,
+			version: 3,
+			// V2 cards lack parent/subtask hierarchy, per-edge `requireDone`, and persistent `template`.
+			migrate: (old) => ({
+				...(old as Static<typeof CardV2>),
+				parentId: null,
+				requireDone: [],
+				template: "",
+			}),
 		}),
 	),
 );

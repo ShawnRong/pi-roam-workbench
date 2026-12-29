@@ -32,6 +32,7 @@ import {
 	type PromptAttachment,
 	type PromptBefore,
 	type PromptNote,
+	type PromptParent,
 } from "../agents.ts";
 import { BRIDGE_BLOCK_TYPE, type BridgeReport, parseBridgeDrain } from "../bridge.ts";
 import {
@@ -59,9 +60,9 @@ import {
 	BOARD,
 	entry,
 	event,
+	graphOf,
 	hasCycle,
 	isAbandoned,
-	isDone,
 	markOf,
 	moved,
 	problem,
@@ -71,12 +72,14 @@ import {
 } from "../shared/cards.ts";
 import { newsOf, runNews } from "../shared/orchestrator.ts";
 import { handedBack } from "../shared/prompt.ts";
+import { TaskGraph } from "../shared/task-graph.ts";
 import { DispatchWatch, type WatchedRun } from "../watch.ts";
 import { countOf, readChanges } from "./changes.ts";
 import { filesBetween } from "./diff.ts";
 import { FileBox } from "./files.ts";
 import {
 	baseBranch,
+	branchExists,
 	GitProblem,
 	land,
 	makeWorktree,
@@ -316,7 +319,7 @@ class Engine {
 		}
 	}
 
-	/** Wakes nothing yet: starts queued cards while their boards have room and drops stale reviews. */
+	/** Wakes nothing yet: derives parent stages from subtasks, then starts queued leaf cards while boards have room. */
 	#react(): void {
 		const byId = new Map(this.#cards.map((row) => [row.card, row.body]));
 		const rows = new Map(this.#cards.map((row) => [row.card, row]));
@@ -333,7 +336,29 @@ class Engine {
 		}
 		for (const [board, cards] of byBoard) {
 			const row = this.#boards.get(board);
-			if (row === undefined || row.config.paused) continue;
+			if (row === undefined) continue;
+			// 1. Reconcile parent card stages from their live subtasks (Eta derivation rule).
+			const graph = new TaskGraph(cards);
+			for (const card of cards) {
+				if (card.archived || isAbandoned(card) || card.job !== null) continue;
+				const derived = graph.deriveStage(card.id);
+				if (derived === undefined || derived.allAbandoned) continue;
+				if (derived.stage === card.stage && !card.autoStart) continue;
+				const at = rows.get(card.id);
+				if (at === undefined || this.#reacting.has(card.id)) continue;
+				this.#once(at, ({ body: now }) => {
+					if (now.archived || isAbandoned(now) || now.job !== null) return undefined;
+					if (now.stage === derived.stage && !now.autoStart) return undefined;
+					return {
+						body: {
+							...moved(now, row.statuses, derived.stage),
+							autoStart: false,
+						},
+					};
+				});
+			}
+			if (row.config.paused) continue;
+			// 2. Start queued leaf cards whose dependencies (including inherited parent waits) are resolved.
 			const queue = queueOf(cards, row.statuses).filter((card) => unblocked(card, byId));
 			// One started a moment ago may still show as queued here, and takes its place all the same.
 			const starting = queue.filter((card) => this.#starting.has(card.id)).length;
@@ -452,15 +477,15 @@ class Engine {
 
 	/** Where a started card works in its repository; `undefined`: it has no worktree. */
 	async #ground(row: StoredCard, board: StoredBoard, root: Root): Promise<Ground | undefined> {
-		if (row.body.branch === "") return undefined;
+		if (row.body.branch === "" || row.body.worktree === "") return undefined;
 		const at = await this.#repo(board, root);
 		if (at === undefined) throw new GitProblem("The board's folder is no git repository any more.");
 		return { ...at, place: { path: row.body.worktree, branch: row.body.branch, base: row.inner.base } };
 	}
 
-	/** The template a dispatch runs: the one named (`""`: the board's default); refuses when there is none. */
-	#templateOf(board: StoredBoard, wanted: string): DispatchTemplate {
-		const id = wanted.trim() || board.config.defaultTemplate.trim();
+	/** The template a dispatch runs: one-off override, card's assigned role, or board default; refuses when none. */
+	#templateOf(board: StoredBoard, override: string, assigned: string): DispatchTemplate {
+		const id = override.trim() || assigned.trim() || board.config.defaultTemplate.trim();
 		if (id === "") {
 			throw invalid("args", "workbench: no dispatch template is chosen", {
 				message: messages.message("templateRequired"),
@@ -478,20 +503,34 @@ class Engine {
 	async #start(row: StoredCard, board: StoredBoard, store: Store, root: Root): Promise<void> {
 		const at = keyOf(row);
 		let card = row;
+		const allBefore = await store.cardsNow({ board: at.board }, root);
+		const graphBefore = new TaskGraph(allBefore.map((each) => each.body));
+		if (graphBefore.hasChildren(card.body.id)) {
+			throw new GitProblem("This card has subtasks and does not run itself. Start its subtasks instead.");
+		}
 		const ground = await this.#repo(board, root);
 		let folder: string | undefined = board.location?.folder;
-		let worktree: { readonly branch: string; readonly project: string } | undefined;
+		let worktree: { readonly branch: string; readonly project: string; readonly fromBranch?: string } | undefined;
+		let branchedFromCardId: CardId | undefined;
 		if (ground !== undefined && board.location !== null) {
 			const { run, repo } = ground;
 			const base = card.inner.base || (await baseBranch(run, repo, board.config.base));
-			if (card.body.branch === "") {
+			// Eta stacked branching: if this leaf card has a single direct unmerged upstream dependency, branch from it.
+			let startFrom: string | undefined;
+			if (card.body.worktree === "") {
+				const derived = graphBefore.derivedBase(card.body.id);
+				if (derived.kind === "branch" && (await branchExists(run, repo, derived.branch))) {
+					startFrom = derived.branch;
+					branchedFromCardId = derived.card.id;
+				}
 				const name = `${card.body.number}-${slug(card.body.title)}`;
+				const branch = card.body.branch.trim() || `card/${name}`;
 				// Written before it is made: a restart finds what this one left.
 				card = await changeCard(
 					store,
 					at,
 					() => ({
-						body: { branch: `card/${name}`, worktree: worktreePath(repo, board.config.worktrees, name) },
+						body: { branch, worktree: worktreePath(repo, board.config.worktrees, name) },
 						inner: { base, repo: repo.common },
 					}),
 					root,
@@ -499,11 +538,15 @@ class Engine {
 			}
 			await this.#step(store, at, "worktree", root);
 			const place = { path: card.body.worktree, branch: card.body.branch, base };
-			await makeWorktree(run, repo, place, board.config.publish !== "local");
+			await makeWorktree(run, repo, place, board.config.publish !== "local", startFrom);
 			// The same folder below the worktree as the board's below the repository.
 			const inside = `${place.path}/${repo.prefix}`.replace(/\/$/, "");
 			folder = inside;
-			worktree = { branch: place.branch, project: repo.top };
+			worktree = {
+				branch: place.branch,
+				project: repo.top,
+				...(startFrom === undefined ? {} : { fromBranch: startFrom }),
+			};
 			if (!card.inner.setup) {
 				if (board.config.setup.length > 0) {
 					await this.#step(store, at, "setup", root);
@@ -530,20 +573,33 @@ class Engine {
 			);
 			return;
 		}
+		const carryOn = before !== null;
 		// An old pane (a previous run's) is closed before the card is dispatched anew.
 		await this.#stopDispatch(card, root);
 
 		await this.#step(store, at, "dispatch", root);
 		const all = await store.cardsNow({ board: at.board }, root);
-		const mirrorCards: MirrorCard[] = all.map((each) => ({
-			number: each.body.number,
-			title: each.body.title,
-			stage: each.body.stage,
-			status: each.body.status,
-			description: each.inner.description,
-			agent: each.body.worker === "agent" ? (each.body.dispatch?.agent ?? "") : each.body.worker.name,
-			updatedAt: each.body.changedAt,
-		}));
+		const byCardId = new Map(all.map((each) => [each.card, each]));
+		const templateById = new Map(board.config.templates.map((tpl) => [tpl.id, tpl]));
+		const mirrorCards: MirrorCard[] = all.map((each) => {
+			const assigned = templateById.get(each.body.template);
+			const parentCard = each.body.parentId === null ? undefined : byCardId.get(each.body.parentId)?.body;
+			const waits = each.body.blockedBy
+				.map((id) => byCardId.get(id)?.body.number)
+				.filter((n): n is number => n !== undefined);
+			return {
+				number: each.body.number,
+				title: each.body.title,
+				stage: each.body.stage,
+				status: each.body.status,
+				description: each.inner.description,
+				agent:
+					each.body.worker === "agent" ? assigned?.name || each.body.dispatch?.agent || "" : each.body.worker.name,
+				parentNumber: parentCard?.number,
+				blockedByNumbers: waits,
+				updatedAt: each.body.changedAt,
+			};
+		});
 		// The mirror names the card's ticket in the folder the agent works in, and in the project folder for other CLIs.
 		const canWrite = folder !== undefined && folder.trim() !== "";
 		if (canWrite) {
@@ -565,7 +621,7 @@ class Engine {
 				"This board has no folder for its agents to work in. Add a folder to the board, or make it a git project.",
 			);
 		}
-		const template = this.#templateOf(board, card.inner.template);
+		const template = this.#templateOf(board, card.inner.template, card.body.template);
 		const allEntries = await store.entries(at, root);
 		// Include every undelivered comment (backlog comments have `delivery: "none"` until first start) and any
 		// pending system/review entries (description edits, landing hand-backs, change requests).
@@ -586,18 +642,54 @@ class Engine {
 		}));
 		const cardAttachments = byEntry.get("") ?? [];
 		const byId = new Map(all.map((each) => [each.card, each.body]));
-		const doneBefore: PromptBefore[] = card.body.blockedBy
-			.map((id) => byId.get(id))
-			.filter((other): other is Card => other !== undefined && isDone(other))
-			.map((other) => ({ number: other.number, title: other.title, summary: other.summary }));
+		const graph = graphOf(byId);
+		// Pass all resolved prerequisites (both in Review and Done, including inherited parent waits).
+		const upstreamBefore: PromptBefore[] = graph
+			.heldBy(card.body.id)
+			.filter((edge) => graph.stateOf(edge) === "resolved")
+			.map((edge) => byId.get(edge.dependsOnId))
+			.filter((other): other is Card => other !== undefined)
+			.map((other) => ({
+				number: other.number,
+				title: other.title,
+				summary: other.summary,
+				stage: other.stage,
+				...(other.branch === "" ? {} : { branch: other.branch }),
+				...(other.id === branchedFromCardId ? { branchedFrom: true } : {}),
+			}));
+		let parentContext: PromptParent | undefined;
+		if (card.body.parentId !== null) {
+			const parentRow = byCardId.get(card.body.parentId);
+			if (parentRow !== undefined) {
+				const siblings = graph
+					.childrenOf(parentRow.body.id)
+					.filter((sib) => sib.id !== card.body.id)
+					.map((sib) => ({ number: sib.number, title: sib.title, stage: sib.stage }));
+				parentContext = {
+					number: parentRow.body.number,
+					title: parentRow.body.title,
+					description: parentRow.inner.description,
+					siblings,
+				};
+			}
+		}
 		const remembered = all.flatMap((each) => (each.body.dispatch === null ? [] : [each.body.dispatch.sessionId]));
 		const uniqueRemembered = [...new Set(remembered)];
 		const bridge = await this.#findBridgeForBoard(at.board, uniqueRemembered);
 		const prompt = buildDispatchPrompt({
 			task: { number: card.body.number, title: card.body.title, description: card.inner.description },
-			template: { skills: template.skills, prompt: template.prompt },
+			template: {
+				name: template.name,
+				summary: template.summary,
+				owns: template.owns,
+				doesNotOwn: template.doesNotOwn,
+				needsApproval: template.needsApproval,
+				skills: template.skills,
+				prompt: template.prompt,
+			},
 			notes,
-			before: doneBefore,
+			before: upstreamBefore,
+			parent: parentContext,
 			attachments: cardAttachments,
 			bridge:
 				bridge === undefined
@@ -605,6 +697,8 @@ class Engine {
 					: { sessionId: bridge.sessionId, blockId: bridge.blockId, card: card.body.id },
 			issueFile: canWrite ? issueFileOf({ number: card.body.number, title: card.body.title }) : undefined,
 			worktree,
+			carryOn,
+			includeReportingInvariants: true,
 		});
 		const command = agentCommand(template.agent, prompt);
 		if (command === undefined) {
@@ -896,7 +990,7 @@ class Engine {
 		for (const { board, card, body } of this.#cards) {
 			if (body.archived || body.job !== null) continue;
 			const landed = body.stage === "done" ? body.landed : null;
-			if (landed !== null ? this.#known(card) : body.branch === "" || body.stage === "done") continue;
+			if (landed !== null ? this.#known(card) : body.worktree === "" || body.stage === "done") continue;
 			if (body.run === "busy" && this.#counted.has(card)) continue;
 			const now = `${body.run}:${body.dispatch?.lastEventAt ?? 0}:${body.stage}`;
 			if (this.#counted.get(card) === now) continue;

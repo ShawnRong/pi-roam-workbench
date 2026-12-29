@@ -1,3 +1,87 @@
+## [0.7.0]
+
+### Added
+
+- **Eta-style task views** on the board: a persisted Board / List / Plan switch beside **+ New task**. The List view is a
+  compact list of rows grouped by parent plan (**Part of**) or stage, showing the stage glyph, number, title, assigned
+  executor pill, subtask/dependency badges, change link and age. The Plan view draws each parent-task plan and
+  standalone dependency chain as a layered DAG: Step columns, cubic Bézier dependency curves (toggleable between
+  **Unblocks at Review** and **Requires Done**), critical-path emphasis, done/review/working/waiting glyphs,
+  drag-from-right-edge or click-to-pick wiring, per-step side-by-side ordering, inline **+ Subtask** and **+ Add a step
+  at the end** creation, completed plans folded away, and an unlinked-tasks bucket.
+- Board toolbar: task search (`/` to focus, Escape to clear), an Executor-template filter (including board default), a
+  **Part of** plan filter, filtered count and Clear filters; the List view adds a grouping choice. Keyboard-first
+  navigation: `c` capture, `/` search, arrows or `h`/`j`/`k`/`l` between cards, Alt+arrows to move a card, `s` to start
+  the focused card, and `j`/`k` between list rows.
+- Parent/subtask hierarchy (`parentId`): cards are created with `parent` (an id or `#1` batch reference); subtasks
+  inherit what their parents wait for, a parent card derives its stage from its live subtasks (all done → done; all
+  review/done → review; any working or partial review/done → working; else backlog), and parents never run themselves
+  (start and dispatch refuse them, they take no concurrency place or queue slot, and orchestrator runs expand a parent
+  into its executable leaf subtasks). The card panel shows subtasks, inherited waits (`via #N`) and **Waited on by**
+  dependents.
+- Per-edge `requireDone`: a `blockedBy` prerequisite unblocks at **Review** by default; listing it in `requireDone`
+  makes the card wait for **Done** (landed). The card panel, task modal and Plan view toggle and draw each edge's mode.
+- Stacked worktree branches: when a starting leaf card has exactly one direct non-parent prerequisite still unmerged
+  (for example in Review) whose branch exists, its worktree is created from that branch (`--no-track`; the landing base
+  stays unchanged). Its prompt says it branched from the upstream branch and lists the prerequisite as in review.
+- Broken-dependency recovery on the card panel when a prerequisite was abandoned: **Don't wait — start now** (clear
+  the broken direct waits), **Wait for another task** (searchable replacement picker), or **Abandon this task**.
+- Custom semantic git branch names: `branch` on create and edit (checked by `isValidBranchName`, up to 120 chars),
+  editable in backlog before a worktree exists and locked once one is made. Ticket mirrors add `Part of: #n` and
+  `Waits for: #n, #m` lines and prefer the assigned template's name as the agent.
+- Role-enriched dispatch templates (specialist Rex roles): templates gain `summary`, `owns`, `doesNotOwn` and
+  `needsApproval`, edited as text areas in Dispatch settings beside four one-click **Starter roles** (Implementer,
+  Reviewer, Architect, QA / Verifier; adding Implementer becomes the default when none is set). Cards carry a persistent
+  `template` assignment (id or case-insensitive name) picked in New task, the card's **Executor template** select and
+  the capture meta row; dispatch precedence is one-off override → card assignment → board default. A worker `templates`
+  tool lists them, the orchestrator section includes the template roster, and orchestrator and worker instructions
+  describe plans, subtasks, `requireDone` and specialist assignment.
+- Dispatch prompts add delegation framing: role card (identity, summary, owns / does not own / ask before acting),
+  carry-on mode when re-dispatching a card that already ran, **Part of #N** parent context with sibling subtasks,
+  resolved prerequisites (Review or Done, with branch and branched-from tags), the stacked-worktree note, and
+  verification/reporting invariants (PASS / ISSUES / BLOCKED with GAP never counting as PASS; list every provable
+  issue in one pass; concise structured final summary).
+- Unified Create / Edit task modal (`web/card/task-modal.tsx`): title, live Markdown description, executor, initial
+  start (**Stay in backlog** / **Start / queue automatically**), searchable **Part of** parent picker, multi-select
+  **Waits for** with per-edge Review/Done toggles, labels, optional branch, and full-form escalation. Opened from
+  **+ New task**, the card's edit button and menu, and **Full form…** on the inline subtask row.
+- Card panel editing overhaul: inline status picker in the header, parent breadcrumb, Overview / Plan tabs on parent
+  cards with an embedded editable DAG, inline **+ Subtask** row with template picker, dependency and dependent
+  pickers, inline labels, click-prose-to-edit live Markdown description (drag, drop, paste and attach files;
+  ⌘/Ctrl+Enter to save), and a shared geometric stage-glyph set across columns, list rows, Plan nodes, pickers and
+  cards.
+- Capture composer gains a metadata row (executor, parent, waits-for, mine); **Add & start** queues as when-unblocked
+  when a blocker is chosen.
+- The desktop rail collapses (`[` shortcut or titlebar toggle, `RailCollapsed` page slot), sidebar counts use urgent
+  badges, and run progress draws a custom bar.
+- Tests: `test/task-graph.test.ts` for the graph rules and prompts, plan/list/filter/preset page tests
+  (`test/plan-page.test.tsx`), task edit/modal/embedded-plan/broken-recovery page tests (`test/task-edit-page.test.tsx`),
+  and board integration tests for parent→subtask DAGs with Implementer→Reviewer templates, stacked branch
+  inheritance, custom branch locking and prompt content.
+
+### Changed
+
+- Durable migrations: `workbench.boards` config v2 adds the optional template role fields (`ConfigV1` and
+  `DispatchTemplateV1Schema` freeze the old shape); `workbench.cards` v3 adds `parentId` (`null`), `requireDone`
+  (`[]`) and `template` (`""`), migrated from v2 (`CardV2` frozen for history); `BoardStore` version 5.
+- `unblocked`, `takesPlace`, `queueOf`, `markOf`, `todoOf` and `mayMove` are graph-aware through the cached
+  `TaskGraph` (`graphOf` in `shared/cards.ts`); the new pure `shared/task-graph.ts` holds `TaskGraph`, graph
+  validation (self-parent, parent cycles, dependency cycles through parent/subtask inheritance, abandoned blockers),
+  parent stage derivation, stacked-base derivation, Plan DAG projection and layout geometry, and plan grouping.
+- Board create/edit validate the graph via `TaskGraph`, resolve templates by id or name (`resolveTemplateId`), keep
+  `blockedBy` and `requireDone` consistent, and `startRun` expands parent ids into leaf subtasks.
+- `scripts/verify.mjs` preflight (`npm run verify`, now part of `npm run check`): runs `pi-roam plugin check`, then
+  builds and loads the server, worker and web facets the way Pi Roam does, with the Node ≥ 26.15.1 guard.
+- Changes/diff checks, worktree grounding and "has work" indicators key off `worktree` instead of `branch`, so a card
+  with a preselected branch name but no worktree does not look started.
+- Markdown editor: auto-edit mode, Enter/⌘Enter submit, Escape callback and paste-file hook; refreshed box styling.
+
+### Fixed
+
+- Web facet build failure (`web_plugin_failed`): the task form's select chevron used a `data:` URL in
+  `web/card/task-edit.module.css`, which the plugin facet builder rejects; it now uses the shipped
+  `web/chevron-down.svg` like the board's selects.
+
 ## [0.6.0]
 
 ### Added

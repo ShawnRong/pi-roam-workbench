@@ -12,16 +12,20 @@ const SLUG_MAX = 48;
 /** The board's index file, beside the tickets it lists. */
 export const INDEX_FILE = "INDEX.md";
 
-/** What a mirrored card needs: its number, title, where it stands, its description and who works on it. */
+/** What a mirrored card needs: its number, title, where it stands, its description, executor, and DAG links. */
 export interface MirrorCard {
 	readonly number: number;
 	readonly title: string;
 	readonly stage: string;
 	readonly status: string;
 	readonly description: string;
-	/** Who works on it: the agent CLI's name, or a person's. */
+	/** Who works on it: the assigned Rex template / agent CLI's name, or a person's. */
 	readonly agent: string;
 	readonly updatedAt: number;
+	/** Parent task number when this card is a subtask. */
+	readonly parentNumber?: number | undefined;
+	/** Prerequisite card numbers this card waits for. */
+	readonly blockedByNumbers?: readonly number[] | undefined;
 }
 
 /** A ticket's file name in the mirror: `0007-fix-login.md` (its number padded to four digits, a slug of its title). */
@@ -45,15 +49,17 @@ export function issueSlug(title: string): string {
 export function issueMarkdown(task: MirrorCard): string {
 	const lines = [`# ${task.number} ${task.title}`, ""];
 	const agent = task.agent.trim();
-	lines.push(
-		[
-			`Stage: ${task.stage}`,
-			`Column: ${task.status}`,
-			`Agent: ${agent === "" ? "—" : agent}`,
-			`Updated: ${new Date(task.updatedAt).toISOString()}`,
-		].join(" · "),
-		"",
-	);
+	const meta = [
+		`Stage: ${task.stage}`,
+		`Column: ${task.status}`,
+		`Agent: ${agent === "" ? "—" : agent}`,
+		...(task.parentNumber === undefined ? [] : [`Part of: #${task.parentNumber}`]),
+		...(task.blockedByNumbers !== undefined && task.blockedByNumbers.length > 0
+			? [`Waits for: ${task.blockedByNumbers.map((n) => `#${n}`).join(", ")}`]
+			: []),
+		`Updated: ${new Date(task.updatedAt).toISOString()}`,
+	];
+	lines.push(meta.join(" · "), "");
 	lines.push("<!-- Mirror of the workbench board in Pi Roam: a read-only copy; changes go on the board. -->", "");
 	const description = task.description.trim();
 	if (description !== "") lines.push(description, "");

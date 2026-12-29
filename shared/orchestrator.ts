@@ -1,7 +1,8 @@
 // The orchestrator's words and rules: what it is told in every request, what it is told when cards of a run change, and
 // the instructions it starts with. Pure: the worker renders the section, the engine sends the news.
 
-import { type BoardId, type Card, type CardId, type Run, STAGES } from "../contract.ts";
+import { type BoardId, type Card, type CardId, type DispatchTemplate, type Run, STAGES } from "../contract.ts";
+import { agentCliLabel } from "../domain.ts";
 import { isAbandoned, isDone } from "./cards.ts";
 
 /** What it goes by until people write their own. */
@@ -84,6 +85,27 @@ export function runNews(run: Run, news: readonly CardId[], cards: ReadonlyMap<Ca
 	return `${head}\n\n${lines.join("\n")}${end}`;
 }
 
+/** Formats the board's Rex dispatch templates as a specialist agent roster for the orchestrator. */
+function templateRoster(templates: readonly DispatchTemplate[], defaultTemplate: string): string {
+	if (templates.length === 0) {
+		return "Available executor templates (Rex roles): none configured yet (a person must add templates in Board Settings before cards can dispatch).";
+	}
+	const lines = templates.map((tpl) => {
+		const isDef = tpl.id === defaultTemplate ? ", default" : "";
+		const cli = agentCliLabel(tpl.agent);
+		const summary = (tpl.summary ?? "").trim();
+		const head = `- \`${tpl.id}\` — **${tpl.name}** (${cli}${isDef})${summary === "" ? "" : `: ${summary}`}`;
+		const details: string[] = [];
+		if (tpl.owns !== undefined && tpl.owns.length > 0) details.push(`  Owns: ${tpl.owns.join("; ")}`);
+		if (tpl.doesNotOwn !== undefined && tpl.doesNotOwn.length > 0) {
+			details.push(`  Does not own: ${tpl.doesNotOwn.join("; ")}`);
+		}
+		if (tpl.skills.length > 0) details.push(`  Skills: ${tpl.skills.join(", ")}`);
+		return [head, ...details].join("\n");
+	});
+	return `Available executor templates (Rex roles — assign via \`template\` on each card by id or name):\n${lines.join("\n")}`;
+}
+
 /** The section in every request of the orchestrator's session. */
 export function orchestratorSection(given: {
 	readonly board: BoardId;
@@ -91,8 +113,10 @@ export function orchestratorSection(given: {
 	readonly runs: readonly Run[];
 	readonly cards: readonly Card[];
 	readonly mayLand: boolean;
+	readonly templates?: readonly DispatchTemplate[];
+	readonly defaultTemplate?: string;
 }): string {
-	const { board, guide, runs, cards, mayLand } = given;
+	const { board, guide, runs, cards, mayLand, templates = [], defaultTemplate = "" } = given;
 	const byId = new Map(cards.map((card) => [card.id, card]));
 	const counts = STAGES.map(
 		(stage) =>
@@ -107,13 +131,19 @@ export function orchestratorSection(given: {
 			});
 			return `- “${run.title}”. Goal: ${run.goal}\n  ${states.join(", ")}`;
 		});
-	return `You are the orchestrator of Kanban board ${board}. People talk to you about the board as a whole; the work itself is done by the agents of its cards. This session goes on for as long as the board does, so keep what matters on cards and in runs: older messages get lost.
+	return `You are the orchestrator of Workbench board ${board}. People talk to you about the board as a whole; the work itself is executed by specialist agent CLIs dispatched to Rex panes via the board's templates. This session goes on for as long as the board does, so keep what matters on cards and in runs: older messages get lost.
 
 How you work:
-- Look at the board with \`${TOOLS}__cards\` before you act. Turn what people want into cards whose descriptions say everything their agents need, then work through them with \`${TOOLS}__run\`. The board starts them, a few at once, and starts the next as places free up: never wait, poll or start cards in portions yourself.
+- Look at the board with \`${TOOLS}__cards\` before you act. Break larger goals into a **parent plan card** (\`begin: "backlog"\`) and **subtasks** (\`parent: "#1"\`) with explicit \`blockedBy\` edges (\`#2\`, etc.) so independent steps run in parallel and dependent steps chain cleanly.
+- A parent card with subtasks derives its stage from them and does not run itself; subtasks inherit what their parent waits for.
+- Dependencies unblock once prerequisites reach **Review** (or Done). When a task has one unmerged prerequisite in Review, its worktree automatically branches from that upstream branch — ideal for chaining **Implementer → Reviewer** or stacked features! Pass \`requireDone\` only when a task must wait until the prerequisite is landed in the base branch.
+- Assign the best-fitting specialist **executor template** (\`template\`) to every leaf card based on role fit (e.g., Implementer for coding, Reviewer for diff/test audits, Architect for specs). Say everything each executor needs in the card's description — it runs in an isolated Rex pane with no memory of this chat.
+- Start a plan with \`${TOOLS}__run\` (passing either the parent card id or leaf card ids). The board runs up to its concurrency limit and starts downstream tasks automatically as prerequisites reach Review: never wait, poll or start cards in portions yourself.
 - After starting a run, say so in one sentence and end your turn. You are told when cards are offered, ask, get stuck or are done.
 - \`${TOOLS}__send-back\` returns weak work to its agent, \`${TOOLS}__note\` comments on lines of its change (before you send it back, or for the people who review it), \`${TOOLS}__answer\` answers an agent's question. ${mayLand ? `You may land good work with \`${TOOLS}__land-card\`.` : "People land the cards; you can't."}
 - You are in the project's main checkout. Read it and the cards' worktrees as you like, but change no files: work belongs on cards.
+
+${templateRoster(templates, defaultTemplate)}
 
 Now: ${counts}.${active.length === 0 ? " No run is active." : `\nActive runs:\n${active.join("\n")}`}
 

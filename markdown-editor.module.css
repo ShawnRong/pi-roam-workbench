@@ -1,32 +1,55 @@
 /* The Markdown read-in-place editor (used by ADR documents): its blocks, sources and count. */
 /* The description's box: its Markdown read block by block, a block's source while it is written, and the count. */
 .markdownBox {
-	background: var(--semantic-color-background-fill-secondary);
+	background: var(--semantic-color-background-surface);
 	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
-	border-radius: var(--semantic-dimension-radius-small);
+	border-radius: var(--semantic-dimension-radius-medium);
 	display: flex;
 	flex-direction: column;
 	min-inline-size: 0;
 	overflow: hidden;
+	transition:
+		border-color var(--semantic-transition-feedback),
+		background-color var(--semantic-transition-feedback),
+		box-shadow var(--semantic-transition-feedback);
+}
+
+.markdownBox:hover {
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 30%, var(--semantic-color-border-edge));
 }
 
 .markdownBox:focus-within {
+	background: var(--semantic-color-background-canvas);
 	border-color: var(--semantic-color-focus-ring);
-	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-halo);
-	outline-offset: 0;
+	box-shadow: 0 0 0 3px color-mix(in oklch, var(--semantic-color-focus-ring) 14%, transparent);
+	outline: none;
 }
 
 .markdownBody {
+	--semantic-typography-prose-primary-font-family: var(--semantic-typography-ui-primary-font-family);
+	--semantic-typography-prose-secondary-font-family: var(--semantic-typography-ui-secondary-font-family);
+
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-flow-small);
 	inline-size: 100%;
-	min-block-size: 8rem;
-	padding-block: var(--semantic-dimension-space-padding-small);
-	padding-inline: var(--semantic-dimension-space-padding-medium);
+	min-block-size: 7.5rem;
+	padding-block: 0.625rem 0.5rem;
+	padding-inline: 0.75rem;
 	-webkit-user-select: text;
 	user-select: text;
+}
+
+.markdownBody :is(h1, h2, h3, h4, h5, h6) {
+	margin-block: 0.5rem 0.125rem;
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	letter-spacing: -0.01em;
+}
+
+.markdownBody :is(h1, h2, h3, h4, h5, h6):first-child {
+	margin-block-start: 0;
 }
 
 .markdownBody:focus-visible {
@@ -69,13 +92,13 @@
 
 .markdownFoot {
 	align-items: center;
-	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 	color: var(--semantic-color-text-secondary);
 	display: flex;
 	font: var(--semantic-typography-ui-tertiary);
 	justify-content: flex-end;
-	padding-block: var(--semantic-dimension-space-padding-xxx-small);
-	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	opacity: 0.72;
+	padding-block: 0.1875rem 0.375rem;
+	padding-inline: 0.75rem;
 }
 
 .markdownCount {

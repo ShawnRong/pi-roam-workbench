@@ -20,14 +20,37 @@ export function isLivePhase(phase: DispatchPhase): boolean {
 	return phase === "starting" || phase === "working" || phase === "blocked";
 }
 
-/** How many characters a title, an agent and a description may keep: the board's bound and the form's. */
+/** How many characters a title, an agent, a description and a custom branch name may keep. */
 export const TITLE_MAX = 200;
 export const AGENT_MAX = 200;
 export const DESCRIPTION_MAX = 50_000;
+export const BRANCH_MAX = 120;
 
-/** How much a dispatch template and a dispatch keep: its id, name, agent, skills and extra prompt, and its count. */
+/**
+ * Checks whether `raw` is empty (auto-generated branch) or a safe git branch name (no whitespace, control chars,
+ * `..`, `@{`, glob/ref metacharacters, leading/trailing `/` or `.`, `//`, or `.lock` suffix).
+ */
+export function isValidBranchName(raw: string): boolean {
+	const name = raw.trim();
+	if (name === "") return true;
+	if (name.length > BRANCH_MAX) return false;
+	if (name.startsWith("/") || name.endsWith("/") || name.startsWith(".") || name.endsWith(".")) return false;
+	if (name.startsWith("-") || name.includes("//") || name.includes("..") || name.includes("@{")) return false;
+	if (name === "@" || name.endsWith(".lock")) return false;
+	if (/[\s~^:?*[\\]/.test(name)) return false;
+	for (let i = 0; i < name.length; i++) {
+		const code = name.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f) return false;
+	}
+	return !name.split("/").some((segment) => segment === "" || segment.startsWith(".") || segment.endsWith(".lock"));
+}
+
+/** How much a dispatch template and a dispatch keep: its id, name, agent, skills, role boundaries and extra prompt. */
 export const TEMPLATE_ID_MAX = 64;
 export const TEMPLATE_NAME_MAX = 120;
+export const TEMPLATE_SUMMARY_MAX = 400;
+export const TEMPLATE_RULE_MAX = 300;
+export const TEMPLATE_RULES_MAX = 12;
 export const TEMPLATE_PROMPT_MAX = 8000;
 export const TEMPLATE_SKILL_MAX = 120;
 export const TEMPLATE_SKILLS_MAX = 20;
@@ -37,6 +60,92 @@ export const DISPATCH_MESSAGE_MAX = 1000;
 export const DISPATCH_CAPTURE_MAX = 16_000;
 export const DISPATCH_REPLY_MAX = 4000;
 export const FOLDER_MAX = 1000;
+
+/** A built-in starter role card (Eta-style specialist template) people can add to a board in one click. */
+export interface TemplatePreset {
+	readonly id: string;
+	readonly name: string;
+	readonly agent: AgentCli;
+	readonly summary: string;
+	readonly owns: readonly string[];
+	readonly doesNotOwn: readonly string[];
+	readonly needsApproval: readonly string[];
+	readonly skills: readonly string[];
+	readonly prompt: string;
+}
+
+/** Starter specialist roles for composing multi-agent DAG workflows (Implementer -> Reviewer, Architect, QA). */
+export const TEMPLATE_PRESETS: readonly TemplatePreset[] = [
+	{
+		id: "implementer",
+		name: "Implementer",
+		agent: "claude",
+		summary: "Builds features and fixes in an isolated worktree, writes tests, and commits clean changes for review.",
+		owns: [
+			"Implementing the task specification in the card's worktree branch.",
+			"Writing and running unit/integration tests covering the change.",
+			"Committing changes cleanly and summarizing what changed and how it was verified.",
+		],
+		doesNotOwn: [
+			"Merging into the base branch, pushing to remotes, or removing the worktree.",
+			"Unrelated refactors outside the card's scope.",
+		],
+		needsApproval: ["Breaking public interfaces, schema migrations with data loss, or product behavior ambiguities."],
+		skills: [],
+		prompt:
+			"Implement the task end-to-end with tests. Keep commits focused on the card's scope, run the project's verification checks before finishing, and report concrete evidence for every acceptance criterion.",
+	},
+	{
+		id: "reviewer",
+		name: "Reviewer",
+		agent: "claude",
+		summary:
+			"Reviews an upstream branch/diff for correctness, edge cases, tests, and regressions without taking over implementation.",
+		owns: [
+			"Inspecting the upstream branch diff, code quality, edge cases, and test coverage.",
+			"Running checks and verification commands against the branch.",
+			"Reporting every provable issue in one pass with PASS, ISSUES, BLOCKED, or GAP verdicts.",
+		],
+		doesNotOwn: [
+			"Rewriting the feature from scratch unless explicitly asked to fix issues in place.",
+			"Merging or pushing branches.",
+		],
+		needsApproval: ["Approving changes that skip required verification or leave failing tests."],
+		skills: [],
+		prompt:
+			"Inspect the upstream diff and tests carefully. List every provable issue in one pass (file, line, impact, and concrete fix) instead of stopping at the first defect. Explicitly mark anything you could not verify as a GAP (a GAP never counts as PASS). Finish with a structured verdict (PASS / ISSUES / BLOCKED).",
+	},
+	{
+		id: "architect",
+		name: "Architect",
+		agent: "claude",
+		summary: "Designs interfaces, technical plans, and ADRs before implementation tasks fan out.",
+		owns: [
+			"Analyzing codebase constraints, trade-offs, and integration boundaries.",
+			"Writing clear specifications, interfaces, or ADR drafts that downstream implementers build against.",
+		],
+		doesNotOwn: ["Full production implementation of downstream feature tasks."],
+		needsApproval: ["Irreversible architectural changes or new external dependencies."],
+		skills: [],
+		prompt:
+			"Focus on clear contracts, file-level boundaries, edge cases, and verification criteria so downstream implementer tasks can execute independently in parallel.",
+	},
+	{
+		id: "qa-verifier",
+		name: "QA / Verifier",
+		agent: "claude",
+		summary: "Runs end-to-end checks, edge-case probes, and regression verification on completed work.",
+		owns: [
+			"Exercising the built feature or fix against every acceptance criterion.",
+			"Capturing concrete reproduction steps, logs, or screenshots for any failure.",
+		],
+		doesNotOwn: ["Silently masking failures or loosening assertions to make tests pass."],
+		needsApproval: ["Modifying production code beyond minimal test fixtures."],
+		skills: [],
+		prompt:
+			"Verify each acceptance criterion with concrete commands or tests. Report PASS, ISSUES, or BLOCKED with observed output, and explicitly flag any unverified area as a GAP.",
+	},
+];
 
 /** The keys a person may press in a dispatched Rex pane from the card's sheet (`rex send-key`). */
 export const DISPATCH_KEYS = [
@@ -91,6 +200,19 @@ export function parseSkills(text: string): string[] {
 		.split(/[,\n]/)
 		.map((skill) => skill.trim())
 		.filter((skill) => skill !== "");
+}
+
+/** Multi-line role list (`owns`, `doesNotOwn`, `needsApproval`) formatted for editing: one entry per line. */
+export function formatLines(lines: readonly string[] | undefined): string {
+	return (lines ?? []).join("\n");
+}
+
+/** Multi-line role list parsed from a text area: trimmed, leading bullet markers stripped, empty lines dropped. */
+export function parseLines(text: string): string[] {
+	return text
+		.split("\n")
+		.map((line) => line.replace(/^\s*[-*•]\s+/, "").trim())
+		.filter((line) => line !== "");
 }
 
 /** A token count as a card shows it: 999, 70.8k, 1.2M. */

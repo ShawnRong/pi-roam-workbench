@@ -43,7 +43,7 @@ import {
 	type Someone,
 } from "../contract.ts";
 import { trimCapture } from "../dispatch-prompt.ts";
-import { DISPATCH_CAPTURE_MAX, isLivePhase } from "../domain.ts";
+import { DISPATCH_CAPTURE_MAX, isLivePhase, isValidBranchName } from "../domain.ts";
 import { messages } from "../messages.ts";
 import { CardAgent } from "../own.ts";
 import type { RexRunner } from "../rex.ts";
@@ -51,7 +51,7 @@ import {
 	entry,
 	event,
 	excerptOf,
-	hasCycle,
+	graphOf,
 	isAbandoned,
 	isDone,
 	moved,
@@ -62,6 +62,7 @@ import {
 } from "../shared/cards.ts";
 import { withNotes } from "../shared/notes.ts";
 import { DEFAULT_GUIDE } from "../shared/orchestrator.ts";
+import { resolveTemplateId, TaskGraph } from "../shared/task-graph.ts";
 import { DispatchWatch } from "../watch.ts";
 import { readChanges, readTexts } from "./changes.ts";
 import { linesOf } from "./diff.ts";
@@ -176,17 +177,24 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 				if (answer?.ticks.includes("send") !== true) no("errorSend");
 			};
 
-			const blockers = async (
-				waits: readonly { readonly card: CardId; readonly on: readonly CardId[] }[],
-				known: readonly CardId[],
+			const validateGraph = async (
+				proposed: readonly Card[],
+				focusIds: readonly CardId[],
 				ctx: Root,
 			): Promise<void> => {
 				const all = await store.cardsNow({ board }, ctx);
-				const graph = new Map<CardId, readonly CardId[]>(all.map((row) => [row.card, row.body.blockedBy]));
-				for (const id of known) graph.set(id, []);
-				for (const { on } of waits) for (const id of on) if (!graph.has(id)) no("errorCard");
-				for (const { card, on } of waits) graph.set(card, on);
-				if (hasCycle(graph)) no("errorCycle");
+				const byId = new Map<CardId, Card>(all.map((row) => [row.card, row.body]));
+				for (const card of proposed) byId.set(card.id, card);
+				const graph = new TaskGraph(byId.values());
+				const problem = graph.validate(focusIds);
+				if (problem !== undefined) {
+					const key = /cycle/i.test(problem)
+						? "errorCycle"
+						: /abandoned/i.test(problem)
+							? "errorAbandonedBlocker"
+							: "errorCard";
+					throw invalid("args", `workbench: ${problem}`, { message: messages.message(key) });
+				}
 			};
 
 			const create = async (inputs: readonly NewCard[], ctx: Root): Promise<CardId[]> => {
@@ -207,29 +215,55 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 				let order = orderFor(bodies, status, "", "");
 				const made: Card[] = [];
 				for (const input of inputs) {
-					const card = newCard(input, { status, order, by: responsible, createdFrom: from, blockedBy: [] });
+					const template = resolveTemplateId(row.config.templates, input.template);
+					if (template === undefined) {
+						throw invalid("args", `workbench: no dispatch template matching "${input.template ?? ""}"`, {
+							message: messages.message("templateNotFound"),
+						});
+					}
+					if (input.branch !== undefined && !isValidBranchName(input.branch)) no("errorInvalidBranch");
+					const card = newCard(input, {
+						status,
+						order,
+						by: responsible,
+						createdFrom: from,
+						blockedBy: [],
+						template,
+					});
 					if (card.title === "") no("errorCard");
 					made.push(card);
 					order += 1024;
 				}
-				// `#2` names the second card of this call.
+				// `#2` names the second card of this call (for both `parent`, `blockedBy`, and `requireDone`).
 				const named = (id: string): CardId => {
-					const match = /^#(\d+)$/.exec(id);
+					const match = /^#(\d+)$/.exec(id.trim());
 					return match === null ? id : (made[Number(match[1]) - 1]?.id ?? no("errorCard"));
 				};
 				made.forEach((card, index) => {
-					card.blockedBy = [...new Set((inputs[index]?.blockedBy ?? []).map(named))];
+					const input = inputs[index]!;
+					const rawParent = input.parent?.trim();
+					card.parentId = rawParent === undefined || rawParent === "" ? null : named(rawParent);
+					const strict = [...new Set((input.requireDone ?? []).map(named))];
+					card.requireDone = strict;
+					card.blockedBy = [...new Set([...(input.blockedBy ?? []).map(named), ...strict])];
 				});
-				await blockers(
-					made.map((card) => ({ card: card.id, on: card.blockedBy })),
+				await validateGraph(
+					made,
 					made.map((card) => card.id),
 					ctx,
+				);
+				// Cards that already have subtasks in this batch are parent containers and never auto-start themselves.
+				const batchParents = new Set<CardId>(
+					made.flatMap((card) => (card.parentId === null ? [] : [card.parentId])),
 				);
 				await store.addCards(
 					{
 						board,
 						cards: made.map((body, index) => ({
-							body: { ...body, autoStart: body.autoStart && body.worker === "agent" },
+							body: {
+								...body,
+								autoStart: body.autoStart && body.worker === "agent" && !batchParents.has(body.id),
+							},
 							inner: firstInner(inputs[index]?.description ?? ""),
 							files: [...(inputs[index]?.files ?? [])],
 						})),
@@ -240,7 +274,45 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 			};
 
 			const edit = async (card: CardId, asked: CardChange, ctx: Root): Promise<void> => {
-				if (asked.blockedBy !== undefined) await blockers([{ card, on: asked.blockedBy }], [], ctx);
+				const [row, current] = await Promise.all([boardNow(ctx), cardNow(card, ctx)]);
+				const resolvedTemplate =
+					asked.template === undefined ? undefined : resolveTemplateId(row.config.templates, asked.template);
+				if (asked.template !== undefined && resolvedTemplate === undefined) {
+					throw invalid("args", `workbench: no dispatch template matching "${asked.template}"`, {
+						message: messages.message("templateNotFound"),
+					});
+				}
+				const nextBranch = asked.branch === undefined ? undefined : asked.branch.trim();
+				if (nextBranch !== undefined) {
+					if (!isValidBranchName(nextBranch)) no("errorInvalidBranch");
+					if (
+						nextBranch !== current.body.branch &&
+						(current.body.worktree !== "" || current.body.stage !== "backlog")
+					) {
+						no("errorBranchLocked");
+					}
+				}
+				// Reconcile `blockedBy` and `requireDone` consistently before validating the graph.
+				let nextBlockedBy = asked.blockedBy === undefined ? undefined : [...new Set(asked.blockedBy)];
+				let nextRequireDone = asked.requireDone === undefined ? undefined : [...new Set(asked.requireDone)];
+				if (nextBlockedBy !== undefined && nextRequireDone === undefined) {
+					const allowed = new Set(nextBlockedBy);
+					nextRequireDone = current.body.requireDone.filter((id) => allowed.has(id));
+				} else if (nextRequireDone !== undefined && nextBlockedBy === undefined) {
+					nextBlockedBy = [...new Set([...current.body.blockedBy, ...nextRequireDone])];
+				} else if (nextBlockedBy !== undefined && nextRequireDone !== undefined) {
+					nextBlockedBy = [...new Set([...nextBlockedBy, ...nextRequireDone])];
+				}
+				const nextParentId = asked.parentId === undefined ? current.body.parentId : asked.parentId;
+				if (nextBlockedBy !== undefined || asked.parentId !== undefined) {
+					const proposed: Card = {
+						...current.body,
+						parentId: nextParentId,
+						blockedBy: nextBlockedBy ?? current.body.blockedBy,
+						requireDone: nextRequireDone ?? current.body.requireDone,
+					};
+					await validateGraph([proposed], [card], ctx);
+				}
 				const by = await author(ctx);
 				await change(
 					card,
@@ -258,7 +330,11 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 								...(title === undefined ? {} : { title }),
 								...(asked.description === undefined ? {} : { excerpt: excerptOf(asked.description) }),
 								...(asked.labels === undefined ? {} : { labels: [...new Set(asked.labels)] }),
-								...(asked.blockedBy === undefined ? {} : { blockedBy: [...new Set(asked.blockedBy)] }),
+								...(asked.parentId === undefined ? {} : { parentId: asked.parentId }),
+								...(nextBlockedBy === undefined ? {} : { blockedBy: nextBlockedBy }),
+								...(nextRequireDone === undefined ? {} : { requireDone: nextRequireDone }),
+								...(resolvedTemplate === undefined ? {} : { template: resolvedTemplate }),
+								...(nextBranch === undefined ? {} : { branch: nextBranch }),
 								...(asked.autoStart === undefined
 									? {}
 									: { autoStart: asked.autoStart && body.stage === "backlog" }),
@@ -285,6 +361,7 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 			const start = async (card: CardId, ctx: Root): Promise<boolean> => {
 				const [row, all] = await Promise.all([boardNow(ctx), store.cardsNow({ board }, ctx)]);
 				const byId = new Map(all.map((each) => [each.card, each.body]));
+				if (graphOf(byId).hasChildren(card)) no("errorParentCannotRun");
 				const room = all.filter((each) => takesPlace(each.body, byId)).length < row.atOnce;
 				const after = await change(
 					card,
@@ -381,7 +458,7 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 					const by = await author(ctx);
 					const row = await cardNow(card, ctx);
 					if (row.body.archived) no("errorArchived");
-					if (row.body.stage === "done" || row.body.branch === "") no("errorStage");
+					if (row.body.stage === "done" || row.body.worktree === "") no("errorStage");
 					const before = (await store.notesNow({ board, card }, ctx)).find((note) => note.id === id);
 					if (before !== undefined && (before.sent || !isBy(by, before))) no("errorNote");
 					const end = Math.max(line, endLine);
@@ -534,7 +611,7 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 						// Back to the backlog only while nothing was started; done is final.
 						if (
 							now.body.stage === "done" ||
-							(to.stage === "backlog" && (now.body.dispatch !== null || now.body.branch !== ""))
+							(to.stage === "backlog" && (now.body.dispatch !== null || now.body.worktree !== ""))
 						)
 							no("errorStage");
 						if (to.stage === "review" && now.body.stage === "backlog") no("errorStage");
@@ -676,13 +753,24 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 				startRun: async ({ title, goal, cards }, ctx) => {
 					await leads(ctx);
 					const all = new Map((await store.cardsNow({ board }, ctx)).map((each) => [each.card, each.body]));
-					const wanted = [...new Set(cards)];
-					for (const id of wanted) {
+					const graph = graphOf(all);
+					// Expand any parent task into its executable leaf subtasks so the orchestrator can pass either.
+					const expanded: CardId[] = [];
+					for (const id of cards) {
 						const card = all.get(id);
 						if (card === undefined) no("errorCard");
 						if (card.archived) no("errorArchived");
-						if (card.worker !== "agent") no("errorPersonsCard");
+						if (graph.hasChildren(id)) {
+							for (const leaf of graph.leafDescendantsOf(id)) {
+								if (!leaf.archived && !isAbandoned(leaf) && leaf.worker === "agent") expanded.push(leaf.id);
+							}
+						} else {
+							if (card.worker !== "agent") no("errorPersonsCard");
+							expanded.push(id);
+						}
 					}
+					const wanted = [...new Set(expanded)];
+					if (wanted.length === 0) no("errorCard");
 					const id = uuidv7();
 					const body = { id, title, goal, cards: wanted, state: "active" as const, startedAt: epochNow() };
 					// Written before its cards start, so nothing they do is missed; done ones are no news.
@@ -893,13 +981,28 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 				},
 
 				saveDispatchTemplates: async ({ templates, defaultTemplate }, ctx) => {
-					const cleaned: DispatchTemplate[] = templates.map((template) => ({
-						id: template.id.trim(),
-						name: template.name.trim(),
-						agent: template.agent.trim(),
-						skills: template.skills.map((skill) => skill.trim()).filter((skill) => skill !== ""),
-						prompt: template.prompt.trim(),
-					}));
+					const cleanRules = (rules: readonly string[] | undefined): string[] | undefined => {
+						if (rules === undefined) return undefined;
+						const next = rules.map((item) => item.trim()).filter((item) => item !== "");
+						return next.length === 0 ? undefined : next;
+					};
+					const cleaned: DispatchTemplate[] = templates.map((template) => {
+						const summary = template.summary?.trim();
+						const owns = cleanRules(template.owns);
+						const doesNotOwn = cleanRules(template.doesNotOwn);
+						const needsApproval = cleanRules(template.needsApproval);
+						return {
+							id: template.id.trim(),
+							name: template.name.trim(),
+							agent: template.agent.trim(),
+							skills: template.skills.map((skill) => skill.trim()).filter((skill) => skill !== ""),
+							prompt: template.prompt.trim(),
+							...(summary === undefined || summary === "" ? {} : { summary }),
+							...(owns === undefined ? {} : { owns }),
+							...(doesNotOwn === undefined ? {} : { doesNotOwn }),
+							...(needsApproval === undefined ? {} : { needsApproval }),
+						};
+					});
 					if (cleaned.some((template) => template.id === "")) {
 						throw invalid("args", "workbench: a dispatch template needs an id", {
 							message: messages.message("templateInvalid"),
@@ -931,22 +1034,27 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 				},
 				dispatchCard: async ({ card, template, note }, ctx) => {
 					const by = await author(ctx);
-					const row = await boardNow(ctx);
-					const now = await cardNow(card, ctx);
+					const [row, all, now] = await Promise.all([
+						boardNow(ctx),
+						store.cardsNow({ board }, ctx),
+						cardNow(card, ctx),
+					]);
 					if (now.body.archived) no("errorArchived");
+					const byId = new Map(all.map((each) => [each.card, each.body]));
+					if (graphOf(byId).hasChildren(card)) no("errorParentCannotRun");
 					if (now.body.job !== null) no("errorBusy");
 					const live = now.body.dispatch;
 					if (live !== null && isLivePhase(live.phase)) no("errorBusy");
 					if (now.body.stage !== "backlog" && now.body.stage !== "working" && now.body.stage !== "review")
 						no("errorStage");
-					const wanted = (template ?? "").trim();
-					if (wanted !== "" && !row.config.templates.some((each) => each.id === wanted)) {
+					const resolved = resolveTemplateId(row.config.templates, template);
+					if (resolved === undefined) {
 						throw invalid("args", "workbench: no dispatch template with that id", {
 							message: messages.message("templateNotFound"),
 						});
 					}
 					const words = (note ?? "").trim();
-					if (wanted !== "") await change(card, () => ({ inner: { template: wanted } }), ctx);
+					if (resolved !== "") await change(card, () => ({ inner: { template: resolved } }), ctx);
 					if (words !== "") await change(card, () => ({ entries: [entry(by, "comment", words, "pending")] }), ctx);
 					if (now.body.stage === "backlog") {
 						await start(card, ctx);

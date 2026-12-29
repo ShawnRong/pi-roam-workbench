@@ -100,6 +100,7 @@ export function Composer({
 	field: given,
 	onSubmit,
 	onKeyDown,
+	meta,
 	children,
 	error,
 }: {
@@ -113,6 +114,8 @@ export function Composer({
 	/** Enter without Shift; with `rows` above 1, Cmd or Ctrl and Enter. */
 	onSubmit: (how: { readonly alt: boolean }) => void;
 	onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+	/** Optional property/metadata strip shown between the text field and the action footer. */
+	meta?: ReactNode;
 	children?: ReactNode;
 	error?: string | undefined;
 }) {
@@ -213,6 +216,7 @@ export function Composer({
 				</ul>
 			)}
 			<ErrorLine text={error} />
+			{meta}
 			<div className={styles.composerFoot}>
 				<IconButton
 					aria-label={t("attach")}

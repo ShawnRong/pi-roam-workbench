@@ -98,7 +98,44 @@
 }
 
 .templateAdd {
+	align-items: center;
 	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.presetRow {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.presetLabel {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	margin-inline-end: 0.25rem;
+}
+
+.presetChip {
+	appearance: none;
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-primary);
+	cursor: pointer;
+	font: var(--semantic-typography-ui-tertiary);
+	padding: 0.1875rem 0.5rem;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.presetChip:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.presetChip[data-preset-added] {
+	color: var(--semantic-color-text-secondary);
+	opacity: 0.75;
 }
 
 /* The template editor and a task's Dispatch section open under a hairline, on the sheet's own surface. */

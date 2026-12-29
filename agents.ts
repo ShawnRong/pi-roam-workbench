@@ -1,6 +1,6 @@
 // What a dispatch runs and what it says: the agent CLI table (name → argv, with where the prompt goes) and the prompt
-// the card, the template's skills and extra words make up. Pure: the server and the tests read the argv a dispatch
-// sends without a Rex or an agent CLI.
+// the card, the template's role boundaries, skills, parent/upstream context, worktree, and notes make up.
+// Pure: the server and the tests read the argv a dispatch sends without a Rex or an agent CLI.
 
 import { ISSUES_DIR } from "./domain.ts";
 
@@ -17,11 +17,36 @@ export interface PromptNote {
 	readonly text: string;
 }
 
-/** One completed blocking card handed as context to a card that waited for it. */
+/** One resolved prerequisite card (in Review or Done) handed as context to a card that waited for it. */
 export interface PromptBefore {
 	readonly number: number;
 	readonly title: string;
 	readonly summary: string;
+	/** Stage of the prerequisite when this card started (`review` or `done`). */
+	readonly stage?: string | undefined;
+	/** Upstream git branch name when still live (e.g. in Review). */
+	readonly branch?: string | undefined;
+	/** True when this card's worktree branched directly from this upstream card's branch. */
+	readonly branchedFrom?: boolean | undefined;
+}
+
+/** Parent plan/stage context when the dispatched card is a subtask. */
+export interface PromptParent {
+	readonly number: number;
+	readonly title: string;
+	readonly description?: string | undefined;
+	readonly siblings?:
+		| readonly { readonly number: number; readonly title: string; readonly stage: string }[]
+		| undefined;
+}
+
+/** Role-card metadata from the assigned Rex dispatch template (Eta-style specialist boundaries). */
+export interface PromptRole {
+	readonly name?: string | undefined;
+	readonly summary?: string | undefined;
+	readonly owns?: readonly string[] | undefined;
+	readonly doesNotOwn?: readonly string[] | undefined;
+	readonly needsApproval?: readonly string[] | undefined;
 }
 
 /** One attachment materialized on disk so the external agent CLI can read it directly. */
@@ -38,16 +63,26 @@ export interface PromptBridge {
 	readonly card: string;
 }
 
-/** What the prompt is built of: the card, the template's skills and words, and this dispatch's own notes. */
+/** What the prompt is built of: the card, the template's role/skills/words, parent & upstream context, and notes. */
 export interface PromptParts {
 	readonly task: { readonly number: number; readonly title: string; readonly description: string };
-	readonly template: { readonly skills: readonly string[]; readonly prompt: string };
+	readonly template: {
+		readonly name?: string | undefined;
+		readonly summary?: string | undefined;
+		readonly owns?: readonly string[] | undefined;
+		readonly doesNotOwn?: readonly string[] | undefined;
+		readonly needsApproval?: readonly string[] | undefined;
+		readonly skills: readonly string[];
+		readonly prompt: string;
+	};
 	/** Extra words for this dispatch alone (the dispatch box's note). */
 	readonly note?: string;
 	/** Thread entries (comments, change requests, hand-backs) that have not reached the agent yet. */
 	readonly notes?: readonly PromptNote[];
-	/** Completed cards this card depended on (`blockedBy`). */
+	/** Resolved prerequisite cards this card depended on (`blockedBy`, in Review or Done). */
 	readonly before?: readonly PromptBefore[];
+	/** Parent task context when this card is a subtask of a larger plan/epic. */
+	readonly parent?: PromptParent | undefined;
 	/** Card/comment attachments materialized inside `.pi-roam/attachments/` (gitignored). */
 	readonly attachments?: readonly PromptAttachment[];
 	/** Rex 1.1 bridge block when the companion Lua plugin is loaded in Rex. */
@@ -58,10 +93,16 @@ export interface PromptParts {
 	 */
 	readonly issueFile?: string | undefined;
 	/**
-	 * The worktree the agent works in, when the card has one: its branch and the project's main folder. The agent is
-	 * told to commit its work there and leave merging to the board.
+	 * The worktree the agent works in, when the card has one: its branch, the project's main folder, and optional
+	 * upstream branch it branched from (for stacked review dependencies).
 	 */
-	readonly worktree?: { readonly branch: string; readonly project: string } | undefined;
+	readonly worktree?:
+		| { readonly branch: string; readonly project: string; readonly fromBranch?: string | undefined }
+		| undefined;
+	/** True when re-dispatching a card that already ran before (Eta carry-on framing). */
+	readonly carryOn?: boolean | undefined;
+	/** True to include Eta-style verification and reporting invariants (set by server dispatches). */
+	readonly includeReportingInvariants?: boolean | undefined;
 }
 
 /** The command an agent CLI runs with `prompt`: none for a CLI this build does not know. */
@@ -80,12 +121,74 @@ export function agentCommand(agent: string, prompt: string): AgentCommand | unde
 	}
 }
 
+/** Eta-inspired verification and reporting invariants for delegated tasks. */
+const REPORTING_INVARIANTS = [
+	"## Verification & reporting",
+	"",
+	"- Verify each acceptance item using a concrete command, test, or inspection and report PASS, ISSUES, or BLOCKED with observed evidence; explicitly mark anything unverified as a GAP (a GAP never counts as PASS).",
+	"- When reviewing or checking work, list every provable issue in one pass rather than stopping at the first one.",
+	"- Keep your final summary concise and structured (what changed, how verified, any decisions or GAPs); do not retry the same failing path indefinitely — after one failed retry, record the exact blocker and stop.",
+].join("\n");
+
+/** Formats the specialist role section when the template defines a role card (`summary`, `owns`, `doesNotOwn`, `needsApproval`). */
+function roleWords(
+	template: PromptRole,
+	task: { readonly number: number; readonly title: string },
+	carryOn: boolean,
+): string {
+	const name = (template.name ?? "").trim();
+	const summary = (template.summary ?? "").trim();
+	const owns = (template.owns ?? []).map((item) => item.trim()).filter(Boolean);
+	const doesNotOwn = (template.doesNotOwn ?? []).map((item) => item.trim()).filter(Boolean);
+	const needsApproval = (template.needsApproval ?? []).map((item) => item.trim()).filter(Boolean);
+	const hasRoleCard = summary !== "" || owns.length > 0 || doesNotOwn.length > 0 || needsApproval.length > 0;
+	if (!hasRoleCard && !carryOn) return "";
+
+	const lines: string[] = [];
+	const identity = name === "" ? `the executor of task #${task.number}` : `${name} (executor of task #${task.number})`;
+	if (carryOn) {
+		lines.push(
+			`You are ${identity}, resuming “${task.title}”. Check existing commits and files in this worktree before re-reading the whole repository, and address the follow-up feedback below without redoing completed work.`,
+		);
+	} else {
+		lines.push(
+			`You are ${identity}, “${task.title}”. This is an isolated run: you have no memory of the coordinator's chat, and everything you need is in this brief and the ticket files.`,
+		);
+	}
+	if (summary !== "") lines.push("", `**Role:** ${summary}`);
+	if (owns.length > 0) lines.push("", "**Owns:**", ...owns.map((item) => `- ${item}`));
+	if (doesNotOwn.length > 0) lines.push("", "**Does not own:**", ...doesNotOwn.map((item) => `- ${item}`));
+	if (needsApproval.length > 0) {
+		lines.push("", "**Ask before acting on:**", ...needsApproval.map((item) => `- ${item}`));
+	}
+	return lines.join("\n");
+}
+
+/** Formats parent plan & sibling subtask context when this card is part of a larger task. */
+function parentWords(parent: PromptParent): string {
+	const lines = [`## Part of #${parent.number} ${parent.title}`];
+	const desc = (parent.description ?? "").trim();
+	if (desc !== "") {
+		const clipped = desc.length > 800 ? `${desc.slice(0, 799)}…` : desc;
+		lines.push("", clipped);
+	}
+	const siblings = parent.siblings ?? [];
+	if (siblings.length > 0) {
+		lines.push(
+			"",
+			"Other subtasks in this plan:",
+			...siblings.map((sib) => `- #${sib.number} [${sib.stage}] ${sib.title}`),
+		);
+	}
+	return lines.join("\n");
+}
+
 /**
  * What a dispatch hands the agent: the template's skills as slash triggers on the first line (a CLI's slash command
- * comes before the prompt), then the card — its `#number title`, then its Markdown description or, when the board
- * mirrored it, the path of its file there and of the board's other tickets — then where it works (its worktree),
- * then the template's extra prompt, then the pending thread entries and this dispatch's note, in that order, each
- * only when it has words.
+ * comes before the prompt), then optional role/carry-on framing, then the card (`#number title` + mirror path or
+ * description), parent plan context, resolved upstream prerequisites (in Review or Done), materialized attachments,
+ * worktree & stacked branch rules, Rex bridge instructions, verification invariants, the template's extra prompt,
+ * pending thread comments/change requests, and this dispatch's one-off note.
  */
 export function buildDispatchPrompt({
 	task,
@@ -93,14 +196,21 @@ export function buildDispatchPrompt({
 	note,
 	notes = [],
 	before = [],
+	parent,
 	attachments = [],
 	bridge,
 	issueFile,
 	worktree,
+	carryOn = false,
+	includeReportingInvariants = false,
 }: PromptParts): string {
 	const parts: string[] = [];
 	const skills = template.skills.map(skillTrigger).filter((trigger) => trigger !== "");
 	if (skills.length > 0) parts.push(skills.join(" "));
+
+	const role = roleWords(template, task, carryOn);
+	if (role !== "") parts.push(role);
+
 	parts.push(`#${task.number} ${task.title}`);
 	const file = (issueFile ?? "").trim();
 	if (file !== "") {
@@ -113,19 +223,32 @@ export function buildDispatchPrompt({
 		const description = task.description.trim();
 		if (description !== "") parts.push(description);
 	}
+	if (parent !== undefined) parts.push(parentWords(parent));
 	if (before.length > 0) {
 		const lines = before.map((other) => {
 			const summary = other.summary.trim();
-			return summary === "" ? `- #${other.number} ${other.title}` : `- #${other.number} ${other.title}: ${summary}`;
+			const meta: string[] = [];
+			if (other.stage === "review") meta.push("in review");
+			if (other.branch && other.branch.trim() !== "") {
+				meta.push(other.branchedFrom ? `branched from \`${other.branch}\`` : `branch \`${other.branch}\``);
+			}
+			const tag = meta.length > 0 ? ` (${meta.join(", ")})` : "";
+			return summary === ""
+				? `- #${other.number} ${other.title}${tag}`
+				: `- #${other.number} ${other.title}${tag}: ${summary}`;
 		});
-		parts.push(`Completed prerequisite cards:\n${lines.join("\n")}`);
+		const heading = before.some((other) => other.stage === "review")
+			? "Prerequisite cards (in review or completed):"
+			: "Completed prerequisite cards:";
+		parts.push(`${heading}\n${lines.join("\n")}`);
 	}
 	if (attachments.length > 0) {
 		const lines = attachments.map((item) => `- ${item.name} (${item.mime}): \`${item.path}\``);
 		parts.push(`Attachments on this card (read them before starting):\n${lines.join("\n")}`);
 	}
-	if (worktree !== undefined) parts.push(worktreeWords(worktree.branch, worktree.project));
+	if (worktree !== undefined) parts.push(worktreeWords(worktree.branch, worktree.project, worktree.fromBranch));
 	if (bridge !== undefined) parts.push(bridgeWords(bridge));
+	if (includeReportingInvariants) parts.push(REPORTING_INVARIANTS);
 	const extra = template.prompt.trim();
 	if (extra !== "") parts.push(extra);
 	for (const said of notes) {
@@ -151,10 +274,14 @@ export function bridgeWords(bridge: PromptBridge): string {
 	);
 }
 
-/** What an agent in a card's worktree is told: where it works and that the board merges. */
-export function worktreeWords(branch: string, project: string): string {
+/** What an agent in a card's worktree is told: where it works, optional stacked upstream branch, and landing rules. */
+export function worktreeWords(branch: string, project: string, fromBranch?: string): string {
+	const stacked =
+		fromBranch !== undefined && fromBranch.trim() !== ""
+			? ` This branch started from upstream branch \`${fromBranch}\` (currently in review), so its commits are already in your tree.`
+			: "";
 	return (
-		`You work in a git worktree of your own, on the branch \`${branch}\` (a worktree of ${project}). ` +
+		`You work in a git worktree of your own, on the branch \`${branch}\` (a worktree of ${project}).${stacked} ` +
 		"Commit your work there as you go; the board merges it when a person lands the card. " +
 		"Don't merge into the base branch, push, or remove the worktree yourself, and leave the project's main checkout alone. " +
 		"If instructions such as AGENTS.md reach you from both folders, your worktree's copy counts."

@@ -17,20 +17,29 @@ import type { DispatchTemplate } from "../../contract.ts";
 import {
 	AGENT_CLIS,
 	agentCliLabel,
+	formatLines,
 	formatSkills,
+	parseLines,
 	parseSkills,
 	TEMPLATE_NAME_MAX,
+	TEMPLATE_PRESETS,
 	TEMPLATE_PROMPT_MAX,
+	TEMPLATE_SUMMARY_MAX,
+	type TemplatePreset,
 } from "../../domain.ts";
 import type { BoardHeld } from "../board-hold.ts";
 import { useT } from "../card-state.ts";
 import styles from "./dispatch.module.css";
 
-/** A template as the section edits it: its skills as the field's text until saved. */
+/** A template as the section edits it: its skills and role rules as text until saved. */
 interface Draft {
 	readonly id: string;
 	readonly name: string;
 	readonly agent: string;
+	readonly summary: string;
+	readonly owns: string;
+	readonly doesNotOwn: string;
+	readonly needsApproval: string;
 	readonly skills: string;
 	readonly prompt: string;
 }
@@ -62,6 +71,10 @@ export function DispatchSettings({
 			id: template.id,
 			name: template.name,
 			agent: template.agent,
+			summary: template.summary ?? "",
+			owns: formatLines(template.owns),
+			doesNotOwn: formatLines(template.doesNotOwn),
+			needsApproval: formatLines(template.needsApproval),
 			skills: formatSkills(template.skills),
 			prompt: template.prompt,
 		})),
@@ -79,8 +92,42 @@ export function DispatchSettings({
 
 	const add = () => {
 		const id = newTemplateId();
-		setDrafts((before) => [...before, { id, name: "", agent: AGENT_CLIS[0].id, skills: "", prompt: "" }]);
+		setDrafts((before) => [
+			...before,
+			{
+				id,
+				name: "",
+				agent: AGENT_CLIS[0].id,
+				summary: "",
+				owns: "",
+				doesNotOwn: "",
+				needsApproval: "",
+				skills: "",
+				prompt: "",
+			},
+		]);
 		setSelectedId(id);
+	};
+	const addPreset = (preset: TemplatePreset) => {
+		const existing = drafts.find((draft) => draft.id === preset.id);
+		if (existing !== undefined) {
+			setSelectedId(existing.id);
+			return;
+		}
+		const next: Draft = {
+			id: preset.id,
+			name: preset.name,
+			agent: preset.agent,
+			summary: preset.summary,
+			owns: formatLines(preset.owns),
+			doesNotOwn: formatLines(preset.doesNotOwn),
+			needsApproval: formatLines(preset.needsApproval),
+			skills: formatSkills(preset.skills),
+			prompt: preset.prompt,
+		};
+		setDrafts((before) => [...before, next]);
+		setSelectedId(preset.id);
+		if (defaultId === "" && preset.id === "implementer") setDefaultId(preset.id);
 	};
 	const change = (patch: Partial<Omit<Draft, "id">>) => {
 		if (selected === undefined) return;
@@ -94,13 +141,23 @@ export function DispatchSettings({
 	};
 	const save = async () => {
 		if (edit?.saveDispatchTemplates === undefined) return;
-		const next: DispatchTemplate[] = drafts.map((draft) => ({
-			id: draft.id,
-			name: draft.name.trim(),
-			agent: draft.agent,
-			skills: parseSkills(draft.skills),
-			prompt: draft.prompt.trim(),
-		}));
+		const next: DispatchTemplate[] = drafts.map((draft) => {
+			const summary = draft.summary.trim();
+			const owns = parseLines(draft.owns);
+			const doesNotOwn = parseLines(draft.doesNotOwn);
+			const needsApproval = parseLines(draft.needsApproval);
+			return {
+				id: draft.id,
+				name: draft.name.trim(),
+				agent: draft.agent,
+				skills: parseSkills(draft.skills),
+				prompt: draft.prompt.trim(),
+				...(summary === "" ? {} : { summary }),
+				...(owns.length === 0 ? {} : { owns }),
+				...(doesNotOwn.length === 0 ? {} : { doesNotOwn }),
+				...(needsApproval.length === 0 ? {} : { needsApproval }),
+			};
+		});
 		const result = await action.run((ctx) =>
 			edit.saveDispatchTemplates({ templates: next, defaultTemplate: defaultId }, ctx),
 		);
@@ -135,7 +192,7 @@ export function DispatchSettings({
 									{draft.name.trim() === "" ? t("untitledTemplate") : draft.name.trim()}
 								</span>
 								<span className={styles.templateMeta}>
-									{[agentCliLabel(draft.agent), formatSkills(parseSkills(draft.skills))]
+									{[agentCliLabel(draft.agent), draft.summary.trim(), formatSkills(parseSkills(draft.skills))]
 										.filter((part) => part !== "")
 										.join(" · ")}
 								</span>
@@ -178,6 +235,27 @@ export function DispatchSettings({
 				<Button data-template-add="" disabled={off} hierarchy="secondary" iconStart={<AddIcon />} onClick={add}>
 					{t("addTemplate")}
 				</Button>
+				{off ? null : (
+					<div className={styles.presetRow} data-template-presets="">
+						<span className={styles.presetLabel}>{t("templatePresetsHeading")}:</span>
+						{TEMPLATE_PRESETS.map((preset) => {
+							const has = drafts.some((draft) => draft.id === preset.id);
+							return (
+								<button
+									className={styles.presetChip}
+									data-preset={preset.id}
+									data-preset-added={has ? "" : undefined}
+									key={preset.id}
+									onClick={() => addPreset(preset)}
+									title={preset.summary}
+									type="button"
+								>
+									{has ? preset.name : `+ ${preset.name}`}
+								</button>
+							);
+						})}
+					</div>
+				)}
 			</div>
 			{selected === undefined ? null : (
 				<div className={styles.templateEditor} data-template-editor={selected.id}>
@@ -191,6 +269,18 @@ export function DispatchSettings({
 							placeholder={t("untitledTemplate")}
 							value={selected.name}
 							onChange={(event) => change({ name: event.currentTarget.value })}
+						/>
+					</Field.Root>
+					<Field.Root>
+						<Field.Label>{t("templateSummaryField")}</Field.Label>
+						<Input
+							aria-label={t("templateSummaryField")}
+							data-template-summary=""
+							disabled={busy || off}
+							maxLength={TEMPLATE_SUMMARY_MAX}
+							placeholder={t("templateSummaryPlaceholder")}
+							value={selected.summary}
+							onChange={(event) => change({ summary: event.currentTarget.value })}
 						/>
 					</Field.Root>
 					<div className={styles.formMeta}>
@@ -210,6 +300,44 @@ export function DispatchSettings({
 							/>
 						</Field.Root>
 					</div>
+					<div className={styles.formMeta}>
+						<Field.Root>
+							<Field.Label>{t("templateOwnsField")}</Field.Label>
+							<TextArea
+								aria-label={t("templateOwnsField")}
+								data-template-owns=""
+								disabled={busy || off}
+								placeholder={t("templateOwnsPlaceholder")}
+								rows={3}
+								value={selected.owns}
+								onChange={(event) => change({ owns: event.currentTarget.value })}
+							/>
+						</Field.Root>
+						<Field.Root>
+							<Field.Label>{t("templateDoesNotOwnField")}</Field.Label>
+							<TextArea
+								aria-label={t("templateDoesNotOwnField")}
+								data-template-does-not-own=""
+								disabled={busy || off}
+								placeholder={t("templateDoesNotOwnPlaceholder")}
+								rows={3}
+								value={selected.doesNotOwn}
+								onChange={(event) => change({ doesNotOwn: event.currentTarget.value })}
+							/>
+						</Field.Root>
+					</div>
+					<Field.Root>
+						<Field.Label>{t("templateNeedsApprovalField")}</Field.Label>
+						<TextArea
+							aria-label={t("templateNeedsApprovalField")}
+							data-template-needs-approval=""
+							disabled={busy || off}
+							placeholder={t("templateNeedsApprovalPlaceholder")}
+							rows={2}
+							value={selected.needsApproval}
+							onChange={(event) => change({ needsApproval: event.currentTarget.value })}
+						/>
+					</Field.Root>
 					<Field.Root>
 						<Field.Label>{t("templatePromptField")}</Field.Label>
 						<TextArea

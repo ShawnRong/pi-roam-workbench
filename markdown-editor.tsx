@@ -22,9 +22,13 @@ export interface MarkdownEditorProps {
 	readonly maxLength: number;
 	readonly editable: boolean;
 	readonly disabled: boolean;
+	readonly autoEdit?: boolean;
 	readonly boxProps?: Record<string, string | undefined>;
 	readonly inputProps?: Record<string, string | undefined>;
 	readonly onChange: (next: string) => void;
+	readonly onSubmit?: () => void;
+	readonly onEscape?: () => void;
+	readonly onPasteFiles?: (files: readonly File[]) => void;
 }
 
 /** Inline Typora-like Markdown field: rendered blocks, click-to-edit source, and character count footer. */
@@ -35,9 +39,13 @@ export function MarkdownEditor({
 	maxLength,
 	editable,
 	disabled,
+	autoEdit,
 	boxProps,
 	inputProps,
 	onChange,
+	onSubmit,
+	onEscape,
+	onPasteFiles,
 }: MarkdownEditorProps) {
 	const { t } = useMessages(messages);
 	return (
@@ -46,6 +54,7 @@ export function MarkdownEditor({
 			<div className={styles.markdownBox} data-task-editable={editable ? "" : undefined}>
 				<MarkdownRoot breaks>
 					<EditorBlocks
+						autoEdit={autoEdit}
 						boxProps={boxProps}
 						disabled={disabled}
 						editable={editable}
@@ -55,6 +64,9 @@ export function MarkdownEditor({
 						placeholder={placeholder}
 						value={value}
 						onChange={onChange}
+						onEscape={onEscape}
+						onPasteFiles={onPasteFiles}
+						onSubmit={onSubmit}
 					/>
 				</MarkdownRoot>
 				{editable ? (
@@ -74,11 +86,17 @@ function EditorBlocks({
 	maxLength,
 	editable,
 	disabled,
+	autoEdit,
 	boxProps,
 	inputProps,
 	onChange,
+	onSubmit,
+	onEscape,
+	onPasteFiles,
 }: MarkdownEditorProps) {
-	const [written, setWritten] = useState<Written | null>(null);
+	const [written, setWritten] = useState<Written | null>(() =>
+		autoEdit && editable && !disabled ? { start: 0, end: value.length } : null,
+	);
 	const body = useRef<HTMLDivElement>(null);
 
 	const writeAtEnd = () => {
@@ -155,7 +173,10 @@ function EditorBlocks({
 						onEscape={() => {
 							setWritten(null);
 							body.current?.focus();
+							onEscape?.();
 						}}
+						onPasteFiles={onPasteFiles}
+						onSubmit={onSubmit}
 					/>
 					<RenderedBlocks from={written.end} text={value.slice(written.end)} />
 				</>
@@ -192,6 +213,8 @@ function SourceField({
 	onChange,
 	onDone,
 	onEscape,
+	onSubmit,
+	onPasteFiles,
 }: {
 	readonly text: string;
 	readonly disabled: boolean;
@@ -201,6 +224,8 @@ function SourceField({
 	readonly onChange: (next: string, atEnd: boolean) => void;
 	readonly onDone: () => void;
 	readonly onEscape: () => void;
+	readonly onSubmit?: () => void;
+	readonly onPasteFiles?: (files: readonly File[]) => void;
 }) {
 	const field = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
@@ -225,9 +250,21 @@ function SourceField({
 				onChange(value, selectionStart === value.length);
 			}}
 			onKeyDown={(event) => {
+				if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && onSubmit !== undefined) {
+					event.preventDefault();
+					onSubmit();
+					return;
+				}
 				if (event.key !== "Escape") return;
 				event.preventDefault();
 				onEscape();
+			}}
+			onPaste={(event) => {
+				if (onPasteFiles === undefined) return;
+				const files = [...(event.clipboardData.files ?? [])];
+				if (files.length === 0) return;
+				event.preventDefault();
+				onPasteFiles(files);
 			}}
 		/>
 	);

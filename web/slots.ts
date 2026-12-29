@@ -1,6 +1,6 @@
 // The plugin's names on the page, and what it keeps there: people's unsent words and how they like the panel.
 
-import { arr, bool, int, obj, str } from "@earendil-works/pi-roam/v1";
+import { arr, bool, int, obj, oneOf, str } from "@earendil-works/pi-roam/v1";
 import { plugin } from "@earendil-works/pi-roam/v1/web";
 
 const boardWeb = plugin("workbench");
@@ -33,3 +33,21 @@ export const Widths = boardWeb.pageSlot("width", { initial: 0, stored: { version
 
 /** Whether an open card fills the space beside the sidebar, its session beside it. */
 export const Wide = boardWeb.pageSlot("wide", { initial: false, stored: { version: 1, schema: bool() } });
+
+/** Which Tasks view is active on a board: Kanban Board, List, or Eta-style Plan DAG. */
+export const ViewMode = boardWeb.pageSlot<"board" | "list" | "plan">("view", {
+	initial: "board",
+	stored: { version: 1, schema: oneOf("board", "list", "plan") },
+});
+
+/** How the List view groups tasks: by parent plan (`parent`) or by workflow stage (`stage`). */
+export const ListGrouping = boardWeb.pageSlot<"parent" | "stage">("list-group", {
+	initial: "parent",
+	stored: { version: 1, schema: oneOf("parent", "stage") },
+});
+
+/** Whether the desktop navigation sidebar is collapsed for focus mode (`[` shortcut). */
+export const RailCollapsed = boardWeb.pageSlot("rail-collapsed", {
+	initial: false,
+	stored: { version: 1, schema: bool() },
+});

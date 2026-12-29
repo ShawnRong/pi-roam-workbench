@@ -137,14 +137,42 @@ async function exclude(run: Run, repo: Repo, path: string): Promise<void> {
 /** A card's place in the repository, decided before anything is made. */
 export type Place = { readonly path: string; readonly branch: string; readonly base: string };
 
-/** Makes the worktree and branch of `place`, or finds them as an earlier try left them. */
-export async function makeWorktree(run: Run, repo: Repo, place: Place, remote: boolean): Promise<void> {
+/** Whether a local branch `name` exists in `repo`. */
+export async function branchExists(run: Run, repo: Repo, name: string): Promise<boolean> {
+	if (name.trim() === "") return false;
+	return (await commitOf(run, repo.top, `refs/heads/${name}`)) !== undefined;
+}
+
+/** Makes the worktree and branch of `place`, or finds them as an earlier try left them.
+ * When `startFrom` names a local upstream branch (e.g. a single unmerged dependency in Review),
+ * the new branch starts from `refs/heads/<startFrom>` while `place.base` stays the landing target. */
+export async function makeWorktree(
+	run: Run,
+	repo: Repo,
+	place: Place,
+	remote: boolean,
+	startFrom?: string,
+): Promise<void> {
 	await must(run, repo.top, ["worktree", "prune"]);
 	const there = (await worktrees(run, repo)).find((each) => each.branch === place.branch);
 	if (there !== undefined) return;
 	await exclude(run, repo, place.path);
 	if ((await commitOf(run, repo.top, `refs/heads/${place.branch}`)) !== undefined) {
 		await must(run, repo.top, ["worktree", "add", "--quiet", place.path, place.branch]);
+		return;
+	}
+	const upstream = (startFrom ?? "").trim();
+	if (upstream !== "" && (await commitOf(run, repo.top, `refs/heads/${upstream}`)) !== undefined) {
+		await must(run, repo.top, [
+			"worktree",
+			"add",
+			"--quiet",
+			"--no-track",
+			"-b",
+			place.branch,
+			place.path,
+			`refs/heads/${upstream}`,
+		]);
 		return;
 	}
 	if (remote) await must(run, repo.top, ["fetch", "--quiet", "origin", place.base]);

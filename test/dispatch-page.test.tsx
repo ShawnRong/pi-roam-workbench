@@ -90,6 +90,9 @@ function dispatchCard(id: CardId, phase: "blocked" | "error"): Card {
 		cover: null,
 		files: 0,
 		comments: 0,
+		parentId: null,
+		requireDone: [],
+		template: "",
 	};
 }
 

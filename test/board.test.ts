@@ -688,3 +688,159 @@ it("queues cards over the board's limit and starts the next as room frees up", a
 	assert.equal(one.stage, "working");
 	void (await cards());
 });
+
+it("composes parent/subtask DAG with Implementer -> Reviewer templates, unblocks at Review, and stacks branches", async () => {
+	const implTpl: DispatchTemplate = {
+		id: "implementer",
+		name: "Implementer",
+		agent: "claude",
+		summary: "Implements scoped changes with tests.",
+		owns: ["Writing code and tests"],
+		doesNotOwn: ["Merging branches"],
+		skills: [],
+		prompt: "Implement the feature cleanly.",
+	};
+	const revTpl: DispatchTemplate = {
+		id: "reviewer",
+		name: "Reviewer",
+		agent: "pi",
+		summary: "Reviews upstream diffs and tests.",
+		owns: ["Auditing the upstream branch"],
+		doesNotOwn: ["Rewriting the feature"],
+		skills: [],
+		prompt: "Audit every edge case.",
+	};
+	const [parentId, implId, revId] = await as(owner, async (ctx) => {
+		const { write, settings } = await held(ctx);
+		await settings.configure(
+			{ config: { ...FIRST_CONFIG, templates: [implTpl, revTpl], defaultTemplate: implTpl.id } },
+			ctx,
+		);
+		const created = await write.create(
+			{
+				cards: [
+					{ title: "Ship rate limiting", description: "Parent plan", begin: "backlog" },
+					{
+						title: "Build token bucket",
+						description: "Add bucket.txt",
+						parent: "#1",
+						template: "Implementer",
+						begin: "now",
+					},
+					{
+						title: "Review token bucket",
+						description: "Check bucket.txt",
+						parent: "#1",
+						blockedBy: ["#2"],
+						template: "Reviewer",
+						begin: "when-unblocked",
+					},
+				],
+			},
+			ctx,
+		);
+		return [created[0]!, created[1]!, created[2]!] as const;
+	});
+
+	// Implementer starts immediately; Reviewer stays queued/blocked; Parent derives to working.
+	const impl = await waitCard(implId, (card) => card.dispatch !== null && card.job === null, "implementer dispatch");
+	assert.equal(impl.template, "implementer");
+	assert.equal(impl.dispatch?.agent, "claude");
+	const parentWorking = await waitCard(parentId, (card) => card.stage === "working", "parent derived working");
+	assert.equal(parentWorking.dispatch, null, "parent never dispatches itself");
+	const revBlocked = await waitCard(revId, (card) => card.stage === "backlog", "reviewer waiting");
+	assert.equal(revBlocked.template, "reviewer");
+	assert.equal(revBlocked.autoStart, true);
+
+	// Commit work in the Implementer's worktree so the Reviewer can inherit it when stacked!
+	await writeFile(join(impl.worktree, "bucket.txt"), "token-bucket-v1\n", "utf8");
+	sh('git add bucket.txt && git commit -m "add token bucket"', impl.worktree);
+
+	// Implementer finishes -> moves to Review -> Reviewer automatically unblocks & branches from Implementer!
+	await rex.answer("status.json", '{"records":[{"state":"done","updated_at":"2026-01-01T00:00:01Z"}]}');
+	await rex.event({
+		type: "program.status",
+		session_id: impl.dispatch!.sessionId,
+		block_id: impl.dispatch!.blockId,
+		data: { state: "done", updated_at: "2026-01-01T00:00:01Z" },
+	});
+	await waitCard(implId, (card) => card.stage === "review", "implementer in review");
+
+	// Reset status snapshot before Reviewer starts so its fresh dispatch stays running.
+	await rex.answer("status.json", '{"records":[]}');
+	const rev = await waitCard(
+		revId,
+		(card) => card.stage === "working" && card.dispatch !== null && card.job === null,
+		"reviewer auto-unblocked at review",
+	);
+	assert.equal(rev.dispatch?.agent, "pi", "Reviewer ran with its assigned template CLI");
+	assert.equal(rev.dispatch?.template, "reviewer");
+	// Verify stacked worktree inherited the unmerged Implementer commit!
+	const inherited = await readFile(join(rev.worktree, "bucket.txt"), "utf8");
+	assert.equal(inherited, "token-bucket-v1\n");
+
+	// Verify the Reviewer's dispatched prompt included role boundaries, parent plan, and stacked upstream branch!
+	const calls = await rex.calls();
+	const piCall = calls.find((args) => args.includes("pi"));
+	assert.ok(piCall, `expected pi dispatch call: ${JSON.stringify(calls)}`);
+	const prompt = piCall.at(-1) ?? "";
+	assert.match(prompt, /Reviewer \(executor of task #3\)/);
+	assert.match(prompt, /## Part of #1 Ship rate limiting/);
+	assert.match(prompt, /in review, branched from `card\/2-build-token-bucket`/);
+	assert.match(prompt, /## Verification & reporting/);
+});
+
+it("supports custom semantic branch on create and backlog edit, and locks it once started", async () => {
+	// Invalid branch names are rejected on create
+	await assert.rejects(
+		() =>
+			as(owner, async (ctx) => {
+				const { write } = await held(ctx);
+				await write.create({ cards: [{ title: "Bad branch", branch: "feat..invalid", begin: "backlog" }] }, ctx);
+			}),
+		/errorInvalidBranch|valid git branch/i,
+	);
+
+	const cardId = await as(owner, async (ctx) => {
+		const { write } = await held(ctx);
+		const [id] = await write.create(
+			{ cards: [{ title: "Custom branch task", branch: "feat/initial-branch", begin: "backlog" }] },
+			ctx,
+		);
+		return id!;
+	});
+
+	const before = await waitCard(cardId, (card) => card.branch === "feat/initial-branch", "initial custom branch");
+	assert.equal(before.worktree, "");
+
+	// Editable while in backlog before worktree exists
+	await as(owner, async (ctx) => {
+		const { write } = await held(ctx);
+		await write.change({ card: cardId, change: { branch: "feat/custom-semantic" } }, ctx);
+	});
+	const edited = await waitCard(cardId, (card) => card.branch === "feat/custom-semantic", "updated custom branch");
+	assert.equal(edited.branch, "feat/custom-semantic");
+
+	// Starting creates the worktree using the custom semantic branch
+	await as(owner, async (ctx) => {
+		const { write } = await held(ctx);
+		await write.start({ card: cardId }, ctx);
+	});
+	const started = await waitCard(
+		cardId,
+		(card) => card.stage === "working" && card.worktree !== "" && card.job === null,
+		"started custom branch worktree",
+	);
+	assert.equal(started.branch, "feat/custom-semantic");
+	assert.equal(sh("git rev-parse --abbrev-ref HEAD", started.worktree), "feat/custom-semantic");
+
+	// Once worktree exists, changing the branch is refused
+	await assert.rejects(
+		() =>
+			as(owner, async (ctx) => {
+				const { write } = await held(ctx);
+				await write.change({ card: cardId, change: { branch: "feat/too-late" } }, ctx);
+			}),
+		/errorBranchLocked|cannot be changed/i,
+	);
+});

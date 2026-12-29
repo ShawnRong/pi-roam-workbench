@@ -136,6 +136,9 @@ it("uses workbench__board tool names in orchestrator section and includes blocke
 		cover: null,
 		files: 0,
 		comments: 0,
+		parentId: null,
+		requireDone: [],
+		template: "",
 	};
 	const run: Run = { id: "r1", title: "Ship", goal: "Ship it", cards: [card.id], state: "active", startedAt: now };
 	const news = runNews(run, [card.id], new Map([[card.id, card]]), false);

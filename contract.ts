@@ -35,6 +35,7 @@ import { ADR_BODY_MAX, ADR_STATUSES, ADR_TITLE_MAX, ADRS_MAX } from "./adr-domai
 import {
 	AGENT_MAX,
 	BLOCKED_KINDS,
+	BRANCH_MAX,
 	DISPATCH_CAPTURE_MAX,
 	DISPATCH_KEYS,
 	DISPATCH_MESSAGE_MAX,
@@ -44,8 +45,11 @@ import {
 	TEMPLATE_ID_MAX,
 	TEMPLATE_NAME_MAX,
 	TEMPLATE_PROMPT_MAX,
+	TEMPLATE_RULE_MAX,
+	TEMPLATE_RULES_MAX,
 	TEMPLATE_SKILL_MAX,
 	TEMPLATE_SKILLS_MAX,
+	TEMPLATE_SUMMARY_MAX,
 	TEMPLATES_MAX,
 	TITLE_MAX,
 } from "./domain.ts";
@@ -79,14 +83,31 @@ export const ABANDONED = "abandoned";
 
 // ---------------------------------------------------------------- dispatch (Rex)
 
-/** A dispatch template: an agent CLI to run a card in, the skills it should invoke first (their triggers, such as
- * `pstack:poteto-mode`) and words to add after the ticket. */
-export const DispatchTemplateSchema = obj({
+const dispatchTemplateV1Fields = {
 	id: str({ max: TEMPLATE_ID_MAX }),
 	name: str({ max: TEMPLATE_NAME_MAX }),
 	agent: str({ max: AGENT_MAX }),
 	skills: arr(str({ max: TEMPLATE_SKILL_MAX }), { max: TEMPLATE_SKILLS_MAX }),
 	prompt: str({ max: TEMPLATE_PROMPT_MAX }),
+};
+
+/** Version 1 of `DispatchTemplateSchema`, before role-card fields were added: frozen for `workbench.boards` v1 history. */
+export const DispatchTemplateV1Schema = obj(dispatchTemplateV1Fields);
+
+const RoleRules = arr(str({ max: TEMPLATE_RULE_MAX }), { max: TEMPLATE_RULES_MAX });
+
+/** A dispatch template (specialist Rex role): an agent CLI, skills, role boundaries (`summary`, `owns`, `doesNotOwn`,
+ * `needsApproval`) and extra instructions added to every dispatch. */
+export const DispatchTemplateSchema = obj({
+	...dispatchTemplateV1Fields,
+	/** Short role description so the coordinator and people know when to pick this template. */
+	summary: opt(str({ max: TEMPLATE_SUMMARY_MAX })),
+	/** What this specialist role owns. */
+	owns: opt(RoleRules),
+	/** Explicit boundaries this role does not own. */
+	doesNotOwn: opt(RoleRules),
+	/** Gates where the agent must stop and ask for approval before acting. */
+	needsApproval: opt(RoleRules),
 });
 export type DispatchTemplate = Static<typeof DispatchTemplateSchema>;
 
@@ -143,8 +164,7 @@ export type Dispatch = Static<typeof DispatchSchema>;
 
 const Commands = arr(str({ min: 1, max: 2_000 }), { max: 20 });
 
-/** How a board works. Changed by people only. */
-export const Config = obj({
+const configBaseFields = {
 	/** The branch work lands in; `""`: the repository's default. */
 	base: str({ max: 200 }),
 	/** Where worktrees go: relative to the repository, or a full path. */
@@ -160,10 +180,21 @@ export const Config = obj({
 	archiveSessions: bool(),
 	/** Nothing starts while paused. */
 	paused: bool(),
-	/** The Rex dispatch templates: the agent CLI, skills and extra prompt a dispatch runs. */
-	templates: arr(DispatchTemplateSchema, { max: TEMPLATES_MAX }),
 	/** The template a dispatch picks when none is chosen. */
 	defaultTemplate: str({ max: TEMPLATE_ID_MAX }),
+};
+
+/** Version 1 of `Config`, before role-enriched dispatch templates: frozen for `workbench.boards` v1 history. */
+export const ConfigV1 = obj({
+	...configBaseFields,
+	templates: arr(DispatchTemplateV1Schema, { max: TEMPLATES_MAX }),
+});
+
+/** How a board works. Changed by people only. */
+export const Config = obj({
+	...configBaseFields,
+	/** The Rex dispatch templates (specialist roles): agent CLI, role boundaries, skills and extra prompt. */
+	templates: arr(DispatchTemplateSchema, { max: TEMPLATES_MAX }),
 });
 export type Config = Static<typeof Config>;
 
@@ -277,12 +308,25 @@ export const CardV1 = obj({
 	...cardBaseAfterDispatch,
 });
 
+/** Version 2 of `Card`, before parent/subtask hierarchy, `requireDone` edges, and persistent `template` assignment. */
+export const CardV2 = obj({
+	...cardBaseBeforeDispatch,
+	dispatch: nullable(DispatchSchema),
+	...cardBaseAfterDispatch,
+});
+
 /** A card as the board shows it. The description and the thread come with `card`. */
 export const Card = obj({
 	...cardBaseBeforeDispatch,
 	/** Its last (or running) Rex dispatch; none while it was never dispatched. */
 	dispatch: nullable(DispatchSchema),
 	...cardBaseAfterDispatch,
+	/** Parent task id when this card is a subtask of a larger plan/stage (`null` for top-level cards). */
+	parentId: nullable(CardId),
+	/** Subset of `blockedBy` ids that require the prerequisite to be `done` (landed); others unblock at `review`. */
+	requireDone: arr(CardId),
+	/** Persistently assigned Rex dispatch template id (specialist role); `""` uses the board's default template. */
+	template: str({ max: TEMPLATE_ID_MAX }),
 });
 export type Card = Static<typeof Card>;
 
@@ -335,8 +379,16 @@ export const NewCard = obj({
 	title: Title,
 	description: opt(Text),
 	labels: opt(arr(Label, { max: 20 })),
-	/** Cards that must be done first: ids, or `#1` for the first card of the same call. */
+	/** Parent task this card is a subtask of: a card id, or `#1` for the first card of the same call. */
+	parent: opt(CardId),
+	/** Cards that must reach review (or done) first: ids, or `#1` for the first card of the same call. */
 	blockedBy: opt(Blockers),
+	/** Dependencies that strictly require `done` (landed) rather than `review`: ids or `#1` batch refs. */
+	requireDone: opt(Blockers),
+	/** Assigned Rex dispatch template id or name (e.g. `implementer`, `reviewer`); `""` uses board default. */
+	template: opt(str({ max: TEMPLATE_ID_MAX })),
+	/** Optional semantic git branch name for the worktree (`""` auto-generates `card/<number>-<slug>`). */
+	branch: opt(str({ max: BRANCH_MAX })),
 	files: opt(Files),
 	begin: Begin,
 	/** The caller works on it themselves (people only). */
@@ -348,7 +400,12 @@ export const CardChange = obj({
 	title: opt(Title),
 	description: opt(Text),
 	labels: opt(arr(Label, { max: 20 })),
+	parentId: opt(nullable(CardId)),
 	blockedBy: opt(Blockers),
+	requireDone: opt(Blockers),
+	template: opt(str({ max: TEMPLATE_ID_MAX })),
+	/** Optional semantic git branch name (editable only while in backlog before a worktree is created). */
+	branch: opt(str({ max: BRANCH_MAX })),
 	autoStart: opt(bool()),
 	files: opt(Files),
 });

@@ -1,0 +1,578 @@
+/* Eta-style task editing controls: inline status picker, searchable task picker popovers,
+ * broken-dependency recovery, parent breadcrumbs, unified Create/Edit Task modal, and Plan connect modal. */
+
+/* ---------- inline status picker ---------- */
+
+.statusTrigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.375rem;
+	padding: 0.1875rem 0.5rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	cursor: pointer;
+	white-space: nowrap;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.statusTrigger:hover:not(:disabled) {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 32%, var(--semantic-color-border-edge));
+}
+
+.statusTrigger:disabled {
+	cursor: default;
+	opacity: 0.85;
+}
+
+.statusCaret {
+	color: var(--semantic-color-text-secondary);
+	font-size: 0.6875rem;
+	line-height: 1;
+}
+
+.statusMenuItem {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.625rem;
+	min-inline-size: 10.5rem;
+}
+
+.statusMenuLabel {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.statusCheck {
+	color: var(--semantic-color-text-primary);
+	font-weight: 600;
+}
+
+.statusDivider {
+	block-size: 1px;
+	margin-block: 0.25rem;
+	background: var(--semantic-color-border-secondary);
+}
+
+/* ---------- parent breadcrumb in card panel header ---------- */
+
+.breadcrumb {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	min-inline-size: 0;
+	overflow: hidden;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.breadcrumbLink {
+	border: none;
+	background: none;
+	padding: 0;
+	color: var(--semantic-color-text-secondary);
+	font: inherit;
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-inline-size: 10rem;
+}
+
+.breadcrumbLink:hover {
+	color: var(--semantic-color-text-primary);
+	text-decoration: underline;
+}
+
+.breadcrumbSep {
+	flex: none;
+	opacity: 0.55;
+}
+
+/* ---------- searchable task picker popover ---------- */
+
+.pickerTrigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3125rem;
+	padding: 0.1875rem 0.5rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	cursor: pointer;
+	white-space: nowrap;
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback),
+		color var(--semantic-transition-feedback);
+}
+
+.pickerTrigger:hover {
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 32%, var(--semantic-color-border-edge));
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-text-primary);
+}
+
+.pickerTrigger:focus-visible {
+	border-color: var(--semantic-color-focus-ring);
+	outline: none;
+	box-shadow: 0 0 0 3px color-mix(in oklch, var(--semantic-color-focus-ring) 14%, transparent);
+}
+
+.pickerTriggerFull {
+	justify-content: space-between;
+	inline-size: 100%;
+	block-size: 2rem;
+	padding-inline: 0.625rem 0.5rem;
+	color: var(--semantic-color-text-primary);
+	text-align: start;
+	overflow: hidden;
+}
+
+.pickerTriggerText {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pickerPopup {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	inline-size: min(20rem, calc(100vw - 2rem));
+	padding: 0.5rem;
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-canvas);
+	box-shadow:
+		0 10px 30px oklch(0% 0 0 / 0.14),
+		0 0 0 1px color-mix(in oklch, var(--semantic-color-border-edge) 50%, transparent);
+	z-index: 40;
+}
+
+.pickerSearch {
+	inline-size: 100%;
+	box-sizing: border-box;
+	block-size: 1.875rem;
+	padding-inline: 0.5625rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	outline: none;
+	transition:
+		border-color var(--semantic-transition-feedback),
+		background-color var(--semantic-transition-feedback);
+}
+
+.pickerSearch:focus {
+	border-color: var(--semantic-color-focus-ring);
+	background: var(--semantic-color-background-canvas);
+}
+
+.pickerList {
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	max-block-size: 14rem;
+	overflow-y: auto;
+}
+
+.pickerOption {
+	display: flex;
+	align-items: center;
+	gap: 0.4375rem;
+	inline-size: 100%;
+	padding: 0.375rem 0.5rem;
+	border: none;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: transparent;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+}
+
+.pickerOption:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.pickerOption[data-selected] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+	font-weight: 500;
+}
+
+.pickerOptionNum {
+	flex: none;
+	color: var(--semantic-color-text-secondary);
+	font-variant-numeric: tabular-nums;
+}
+
+.pickerOptionTitle {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pickerEmpty {
+	margin: 0;
+	padding: 0.5rem;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: center;
+}
+
+/* ---------- click-to-edit description & inline markdown editor ---------- */
+
+.clickableProse {
+	cursor: text;
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: 0.25rem 0.375rem;
+	margin: -0.25rem -0.375rem;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.clickableProse:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.descEditorWrap {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.descEditorWrap[data-over] {
+	outline: 2px dashed var(--semantic-color-focus-ring);
+	outline-offset: 2px;
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.descActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+/* ---------- dependents / subtasks / embedded plan in CardPanel ---------- */
+
+.dependentSummary {
+	inline-size: 100%;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.subtaskRow {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.375rem;
+	max-inline-size: 100%;
+}
+
+.embeddedPlan {
+	display: flex;
+	flex-direction: column;
+	gap: 0.75rem;
+	min-inline-size: 0;
+}
+
+.embeddedPlanHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+/* ---------- Create / Edit Task Modal & Plan Connect Modal ---------- */
+/* Overrides Elanor Modal.Popup's built-in padding/grid so header, scrollable body, and footer sit edge-to-edge. */
+
+.modalBackdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 30;
+	background: var(--semantic-color-background-backdrop);
+}
+
+.modalViewport {
+	position: fixed;
+	inset: 0;
+	z-index: 31;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1rem;
+}
+
+.modalPopup {
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+	padding: 0;
+	inline-size: min(38rem, calc(100vw - 2rem));
+	max-block-size: min(48rem, calc(100dvh - 2rem));
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-large);
+	background: var(--semantic-color-background-canvas);
+	box-shadow:
+		0 16px 48px oklch(0% 0 0 / 0.16),
+		0 2px 8px oklch(0% 0 0 / 0.06);
+	overflow: hidden;
+}
+
+.modalPopupCompact {
+	inline-size: min(28rem, calc(100vw - 2rem));
+}
+
+.modalHead {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	padding: 0.75rem 1.25rem;
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+}
+
+.modalHeadTitles {
+	display: flex;
+	align-items: baseline;
+	gap: 0.5rem;
+	min-inline-size: 0;
+}
+
+.modalTitle {
+	flex: none;
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	letter-spacing: -0.01em;
+}
+
+.modalSubtitle {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	font-variant-numeric: tabular-nums;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.modalBody {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 0.875rem;
+	padding: 1rem 1.25rem 1.25rem;
+	overflow-y: auto;
+	min-block-size: 0;
+}
+
+/* Prevent Elanor Field.Label inside MarkdownEditor from shouting louder than sibling form labels. */
+.modalEditor label {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.modalFooter {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 0.5rem;
+	margin: 0;
+	padding: 0.75rem 1.25rem;
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	background: var(--semantic-color-background-surface);
+}
+
+.modalFooterGrow {
+	flex: 1;
+	min-inline-size: 0;
+}
+
+.formField {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	min-inline-size: 0;
+}
+
+.formLabel {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.formInput {
+	inline-size: 100%;
+	box-sizing: border-box;
+	block-size: 2rem;
+	padding-inline: 0.625rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	outline: none;
+	transition:
+		border-color var(--semantic-transition-feedback),
+		background-color var(--semantic-transition-feedback),
+		box-shadow var(--semantic-transition-feedback);
+}
+
+.formTitleInput {
+	block-size: 2.25rem;
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	letter-spacing: -0.01em;
+}
+
+.formInput:hover {
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 30%, var(--semantic-color-border-edge));
+}
+
+.formInput:focus {
+	border-color: var(--semantic-color-focus-ring);
+	background: var(--semantic-color-background-canvas);
+	box-shadow: 0 0 0 3px color-mix(in oklch, var(--semantic-color-focus-ring) 14%, transparent);
+}
+
+.formSelect {
+	-webkit-appearance: none;
+	appearance: none;
+	inline-size: 100%;
+	box-sizing: border-box;
+	block-size: 2rem;
+	padding-inline: 0.625rem 1.75rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background-color: var(--semantic-color-background-surface);
+	background-image: url("../chevron-down.svg");
+	background-repeat: no-repeat;
+	background-position: right 0.5rem center;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	cursor: pointer;
+	outline: none;
+	transition:
+		border-color var(--semantic-transition-feedback),
+		background-color var(--semantic-transition-feedback),
+		box-shadow var(--semantic-transition-feedback);
+}
+
+.formSelect:hover:not(:disabled) {
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 30%, var(--semantic-color-border-edge));
+}
+
+.formSelect:focus-visible {
+	border-color: var(--semantic-color-focus-ring);
+	background-color: var(--semantic-color-background-canvas);
+	box-shadow: 0 0 0 3px color-mix(in oklch, var(--semantic-color-focus-ring) 14%, transparent);
+}
+
+.formSelect:disabled {
+	cursor: default;
+	opacity: 0.65;
+}
+
+/* Flat hairline-separated property grid: no nested card-inside-card box. */
+.formGrid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0.75rem 0.875rem;
+	padding-block-start: 0.875rem;
+	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+}
+
+@media (max-width: 36rem) {
+	.formGrid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+.formHint {
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.chipRow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.375rem;
+}
+
+.connectList {
+	display: flex;
+	flex-direction: column;
+	gap: 0.375rem;
+	max-block-size: 22rem;
+	overflow-y: auto;
+}
+
+.connectRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.5rem 0.625rem;
+	border: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-surface);
+	transition:
+		background-color var(--semantic-transition-feedback),
+		border-color var(--semantic-transition-feedback);
+}
+
+.connectRow:hover {
+	border-color: color-mix(in oklch, var(--semantic-color-text-secondary) 30%, var(--semantic-color-border-edge));
+}
+
+.connectRow[data-linked] {
+	border-color: var(--semantic-color-focus-ring);
+	background: color-mix(in oklch, var(--semantic-color-focus-ring) 6%, var(--semantic-color-background-canvas));
+}
+
+.connectToggle {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex: 1;
+	min-inline-size: 0;
+	border: none;
+	background: none;
+	padding: 0;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-secondary);
+	text-align: start;
+	cursor: pointer;
+}
+
+.connectTitle {
+	flex: 1;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

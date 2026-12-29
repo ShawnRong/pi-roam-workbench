@@ -53,7 +53,7 @@ export function ChangeLink({
 	const t = useT();
 	const links = useLinks();
 	const count = held.data.changes.find((each) => each.card === card.id);
-	const work = card.branch !== "" || card.landed !== null;
+	const work = card.worktree !== "" || card.landed !== null;
 	if (!work || card.archived || (short && (count === undefined || count.files === 0))) return null;
 	return (
 		// Its click has to reach the document, where Pi follows links without a load: the tile around it leaves links alone.

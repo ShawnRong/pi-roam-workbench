@@ -5,7 +5,14 @@
 import { IconButton } from "@earendil-works/elanor-react";
 import { PI_WORKSPACE, sessionOf } from "@earendil-works/pi-roam/v1";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { AppCannotShow, type AppProps, MenuIcon, useNarrowViewport, useSheet } from "@earendil-works/pi-roam/v1/web";
+import {
+	AppCannotShow,
+	type AppProps,
+	MenuIcon,
+	useNarrowViewport,
+	usePageSlot,
+	useSheet,
+} from "@earendil-works/pi-roam/v1/web";
 import { TitleBarItem } from "@earendil-works/pi-roam/v1/web/chrome";
 import { SessionFrame } from "@earendil-works/pi-roam/v1/web/coding";
 import { useEffect, useRef } from "react";
@@ -14,6 +21,7 @@ import styles from "../board.module.css";
 import { useBoards } from "../boards.tsx";
 import { useT } from "../card-state.ts";
 import { Resizer, useColumn } from "../parts/resizer.tsx";
+import { RailCollapsed } from "../slots.ts";
 import { AddBoardContext, useAddBoard } from "./add-board.tsx";
 import { AtPlace, AtThing } from "./board-page.tsx";
 import { InboxScreen } from "./inbox.tsx";
@@ -39,6 +47,23 @@ export function BoardsApp({ root, path, focus, route }: AppProps<AppRoute>) {
 		last.current = shown;
 	}, [shown, drawer, close]);
 	const railStyle = useColumn("rail");
+	const [railCollapsed, setRailCollapsed] = usePageSlot(RailCollapsed);
+	useEffect(() => {
+		if (narrow) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "[" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+			const target = event.target;
+			if (
+				target instanceof HTMLElement &&
+				(target.isContentEditable || target.closest("input, textarea, select, [role=menu], [role=dialog]") !== null)
+			)
+				return;
+			event.preventDefault();
+			setRailCollapsed(!railCollapsed);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [narrow, railCollapsed, setRailCollapsed]);
 	const rail = (
 		<Rail
 			all={all}
@@ -52,20 +77,19 @@ export function BoardsApp({ root, path, focus, route }: AppProps<AppRoute>) {
 			<div className={styles.app} data-kanban-app="" style={railStyle}>
 				{walk}
 				{parts}
-				{narrow ? (
-					<TitleBarItem id="workbench.rail">
-						<IconButton
-							aria-expanded={drawer}
-							aria-label={t("openRail")}
-							density="compact"
-							hierarchy="tertiary"
-							type="button"
-							onClick={() => sheet.open("rail")}
-						>
-							<MenuIcon />
-						</IconButton>
-					</TitleBarItem>
-				) : null}
+				<TitleBarItem id="workbench.rail">
+					<IconButton
+						aria-expanded={narrow ? drawer : !railCollapsed}
+						aria-label={t(narrow ? "openRail" : "toggleRail")}
+						density="compact"
+						hierarchy="tertiary"
+						title={narrow ? t("openRail") : `${t("toggleRail")} ([)`}
+						type="button"
+						onClick={() => (narrow ? sheet.open("rail") : setRailCollapsed(!railCollapsed))}
+					>
+						<MenuIcon />
+					</IconButton>
+				</TitleBarItem>
 				{narrow ? (
 					drawer ? (
 						<div className={styles.drawer}>
@@ -73,7 +97,7 @@ export function BoardsApp({ root, path, focus, route }: AppProps<AppRoute>) {
 							<button aria-label={t("close")} className={styles.scrim} onClick={close} type="button" />
 						</div>
 					) : null
-				) : (
+				) : railCollapsed ? null : (
 					<>
 						{rail}
 						<Resizer column="rail" />

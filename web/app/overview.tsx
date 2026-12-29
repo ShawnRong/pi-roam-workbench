@@ -4,6 +4,7 @@ import { useLinks } from "@earendil-works/pi-roam/v1/web";
 import { ABANDONED, type Card, STAGES } from "../../contract.ts";
 import { WorkbenchIcon } from "../../icon.tsx";
 import { inColumn, markOf } from "../../shared/cards.ts";
+import { ColumnStageGlyph } from "../board/plan-view.tsx";
 import styles from "../board.module.css";
 import type { Boards, Found } from "../boards.tsx";
 import { byIdOf } from "../card/actions.tsx";
@@ -43,11 +44,14 @@ export function Overview({ all }: { all: Boards }) {
 								<a href={links.href(target, { kind: "piece", piece: [] })}>{board.place}</a>
 							</h2>
 							{STAGES.map((stage) => (
-								<span className={styles.quiet} key={stage}>
-									<span className={styles.stageDot} data-stage={stage} /> {t(`stage_${stage}`)}{" "}
-									{board.held.data.info.statuses
-										.filter((status) => status.stage === stage && status.id !== ABANDONED)
-										.reduce((sum, status) => sum + inColumn(board.held.data.cards, status.id).length, 0)}
+								<span className={styles.overviewStat} key={stage}>
+									<ColumnStageGlyph size={12} stage={stage} />
+									<span>{t(`stage_${stage}`)}</span>
+									<span className={styles.columnCount}>
+										{board.held.data.info.statuses
+											.filter((status) => status.stage === stage && status.id !== ABANDONED)
+											.reduce((sum, status) => sum + inColumn(board.held.data.cards, status.id).length, 0)}
+									</span>
 								</span>
 							))}
 						</header>

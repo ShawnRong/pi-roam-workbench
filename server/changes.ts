@@ -41,7 +41,7 @@ export async function readChanges(
 	ctx: Context,
 ): Promise<Diff | undefined> {
 	const landed = body.stage === "done" ? body.landed : null;
-	if (at.location === null || (landed === null && body.branch === "")) return undefined;
+	if (at.location === null || (landed === null && body.worktree === "")) return undefined;
 	const run = await runOn(things, keep, at.workspace, at.location.machine, ctx);
 	const repo = await repoOf(run, at.location.folder);
 	if (repo === undefined) return undefined;

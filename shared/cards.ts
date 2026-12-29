@@ -4,6 +4,7 @@ import { type EpochMs, epochNow, invalid, uuidv7 } from "@earendil-works/pi-roam
 import type { Author, Card, CardId, Entry, NewCard, Problem, Someone, Stage, Status } from "../contract.ts";
 import { ABANDONED, FIRST_STATUSES } from "../contract.ts";
 import { messages } from "../messages.ts";
+import { TaskGraph } from "./task-graph.ts";
 
 /** The distance new cards keep: room to put others between. */
 const GAP = 1024;
@@ -67,6 +68,9 @@ export function newCard(
 		readonly by: Someone | null;
 		readonly createdFrom: CardId | null;
 		readonly blockedBy: readonly CardId[];
+		readonly requireDone?: readonly CardId[];
+		readonly parentId?: CardId | null;
+		readonly template?: string;
 	},
 ): Card {
 	const now = epochNow();
@@ -94,26 +98,43 @@ export function newCard(
 		summary: "",
 		job: null,
 		problem: null,
-		branch: "",
+		branch: input.branch?.trim() ?? "",
 		worktree: "",
 		landed: null,
 		pr: "",
 		cover: null,
 		files: 0,
 		comments: 0,
+		parentId: given.parentId ?? null,
+		requireDone: [...(given.requireDone ?? [])],
+		template: given.template ?? "",
 	};
 }
 
-/** Whether every card this one waits for is done. */
+/** Cached `TaskGraph` per `byId` map instance so repeated lookups in a render or tick stay O(1). */
+const graphCache = new WeakMap<ReadonlyMap<CardId, Card>, TaskGraph>();
+
+/** Returns a `TaskGraph` built from `byId`, cached for the lifetime of that map. */
+export function graphOf(byId: ReadonlyMap<CardId, Card>): TaskGraph {
+	let graph = graphCache.get(byId);
+	if (graph === undefined) {
+		graph = new TaskGraph(byId.values());
+		graphCache.set(byId, graph);
+	}
+	return graph;
+}
+
+/** Whether every dependency this card (and its parents) waits on is resolved (Review unblocks next unless requireDone). */
 export function unblocked(card: Card, byId: ReadonlyMap<CardId, Card>): boolean {
-	return card.blockedBy.every((id) => isDone(byId.get(id)));
+	return graphOf(byId).gate(card.id).state === "resolved";
 }
 
 /**
- * Whether the card's agent takes one of the board's places: it works or is about to. One that waits, for a person or
- * for other cards, gives its place to the next; going on, it may put the board above its number for a while.
+ * Whether the card's agent takes one of the board's places: it works or is about to. Parent cards never run
+ * themselves. One that waits, for a person or for other cards, gives its place to the next.
  */
 export function takesPlace(card: Card, byId: ReadonlyMap<CardId, Card>): boolean {
+	if (graphOf(byId).hasChildren(card.id)) return false;
 	return (
 		card.stage === "working" &&
 		card.worker === "agent" &&
@@ -124,9 +145,10 @@ export function takesPlace(card: Card, byId: ReadonlyMap<CardId, Card>): boolean
 	);
 }
 
-/** The cards waiting for a place, in the order they start: as people ordered them, column by column. */
+/** The cards waiting for a place, in the order they start: as people ordered them, column by column (parents skipped). */
 export function queueOf(cards: readonly Card[], statuses: readonly Status[]): Card[] {
 	const column = new Map(statuses.map((status, index) => [status.id, index]));
+	const graph = new TaskGraph(cards);
 	return cards
 		.filter(
 			(card) =>
@@ -135,7 +157,8 @@ export function queueOf(cards: readonly Card[], statuses: readonly Status[]): Ca
 				card.worker === "agent" &&
 				!card.archived &&
 				card.job === null &&
-				card.problem === null,
+				card.problem === null &&
+				!graph.hasChildren(card.id),
 		)
 		.sort(
 			(a, b) =>
@@ -198,32 +221,26 @@ export function markOf(card: Card, byId: ReadonlyMap<CardId, Card>): Mark {
 	}
 	if (card.asking) return "asking";
 	if (card.job !== null) return "working";
+	const graph = graphOf(byId);
 	if (card.stage === "review") return "review";
 	if (card.run === "busy") return "running";
-	if (card.stage !== "done" && card.blockedBy.some((id) => !isDone(byId.get(id)))) return "blocked";
-	if (card.stage === "backlog" && card.autoStart) return "queued";
+	if (card.stage !== "done" && graph.gate(card.id).state !== "resolved") return "blocked";
+	if (card.stage === "backlog" && card.autoStart && !graph.hasChildren(card.id)) return "queued";
 	return "none";
 }
 
 /** What `person` has to do on a board, the most urgent first. */
 export function todoOf(cards: readonly Card[], person: string): Card[] {
 	const byId = new Map(cards.map((card) => [card.id, card]));
+	const graph = graphOf(byId);
 	const rank = (card: Card): number => {
-		if (card.archived) return 0;
+		if (card.archived || graph.hasChildren(card.id)) return 0;
 		const mark = markOf(card, byId);
 		const mine = card.responsible === null || card.responsible.person === person;
 		if (mine && mark === "asking") return 1;
 		if (mine && mark === "review") return 2;
 		if (mine && (mark === "failed" || mark === "stalled")) return 3;
-		if (
-			mine &&
-			mark === "blocked" &&
-			card.blockedBy.some((id) => {
-				const other = byId.get(id);
-				return other !== undefined && !isDone(other) && (other.archived || isAbandoned(other));
-			})
-		)
-			return 4;
+		if (mine && mark === "blocked" && graph.gate(card.id).state === "broken") return 4;
 		if (card.worker !== "agent" && card.worker.person === person && card.stage !== "done" && mark !== "blocked")
 			return 5;
 		return 0;

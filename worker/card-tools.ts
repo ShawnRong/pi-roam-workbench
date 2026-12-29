@@ -28,6 +28,7 @@ import {
 	CardDetail,
 	CardId,
 	CHUNK,
+	DispatchTemplateSchema,
 	FILE_MAX,
 	type FileId,
 	IMAGE_TYPES,
@@ -73,6 +74,25 @@ export function make(here: SessionObjects["here"]) {
 	});
 }
 
+export function templates() {
+	return defineTool({
+		name: "templates",
+		description:
+			`Lists the board's Rex dispatch templates (specialist executor roles such as Implementer, Reviewer) and the default template (${FROM}). ` +
+			"Pass a template's id or name in `create`/`edit` to assign which specialist executes a card.",
+		parameters: obj(board),
+		structuredOutputSchema: obj({ templates: arr(DispatchTemplateSchema), defaultTemplate: str() }),
+		replay: "safe",
+		execute: async ({ board: id }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					const info = await until((await read(id, ctx)).info, () => true, ctx);
+					return { templates: info.config.templates, defaultTemplate: info.config.defaultTemplate };
+				}, context),
+			),
+	});
+}
+
 export function cards() {
 	return defineTool({
 		name: "cards",
@@ -105,7 +125,10 @@ export function card() {
 export function create() {
 	return defineTool({
 		name: "create",
-		description: `Makes cards, all or none (${FROM}). Each says when it begins (\`begin\`). Answers their ids in order.`,
+		description:
+			`Makes cards, all or none (${FROM}). Supports parent/subtask plans (\`parent: "#1"\`), dependency edges (\`blockedBy\`, ` +
+			"unblocking at review by default, plus `requireDone` for done-only), and specialist executor assignment (`template` by id or name). " +
+			"Each says when it begins (`begin`). Answers their ids in order.",
 		parameters: obj({ ...board, cards: arr(NewCard, { min: 1, max: 50 }) }),
 		structuredOutputSchema: obj({ cards: arr(CardId) }),
 		execute: async ({ board: id, cards: made }, _api, context) =>
@@ -116,7 +139,7 @@ export function create() {
 export function edit() {
 	return defineTool({
 		name: "edit",
-		description: `Changes a card's title, description, labels or blockers (${FROM}; ${CARD_FROM}); what you leave out stays.`,
+		description: `Changes a card's title, description, labels, parent, blockers (\`blockedBy\`/\`requireDone\`), or assigned executor template (${FROM}; ${CARD_FROM}); what you leave out stays.`,
 		parameters: obj({ ...oneCard, change: CardChange }),
 		structuredOutputSchema: obj({}),
 		execute: async ({ board: id, card: which, change }, _api, context) => {

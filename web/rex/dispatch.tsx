@@ -18,7 +18,9 @@ import {
 	paneLine,
 } from "../../domain.ts";
 import { PHASE_LABEL } from "../../labels.ts";
+import { graphOf } from "../../shared/cards.ts";
 import type { BoardHeld } from "../board-hold.ts";
+import { byIdOf } from "../card/actions.tsx";
 import { useT } from "../card-state.ts";
 import styles from "./dispatch.module.css";
 import { DispatchSettings } from "./settings.tsx";
@@ -47,7 +49,12 @@ export function DispatchBox({ held, card }: { readonly held: BoardHeld; readonly
 	const [picked, setPicked] = useState<string | undefined>(undefined);
 	const [note, setNote] = useState("");
 	const busy = action.pending;
-	const fallback = templates.find((template) => template.id === defaultTemplate)?.id ?? templates[0]?.id ?? "";
+	const isParent = graphOf(byIdOf(held)).hasChildren(card.id);
+	const fallback =
+		templates.find((template) => template.id === card.template)?.id ??
+		templates.find((template) => template.id === defaultTemplate)?.id ??
+		templates[0]?.id ??
+		"";
 	const chosen =
 		templates.find((template) => template.id === picked) ?? templates.find((template) => template.id === fallback);
 	const current = card.dispatch;
@@ -57,7 +64,7 @@ export function DispatchBox({ held, card }: { readonly held: BoardHeld; readonly
 		current !== null && current.pane !== undefined && (current.phase === "blocked" || current.phase === "error")
 			? paneLine(current.pane)
 			: "";
-	const off = write === undefined || card.archived || card.job !== null || card.stage === "done";
+	const off = isParent || write === undefined || card.archived || card.job !== null || card.stage === "done";
 	const start = async () => {
 		if (write === undefined || chosen === undefined) return;
 		const said = note.trim();
@@ -152,7 +159,11 @@ export function DispatchBox({ held, card }: { readonly held: BoardHeld; readonly
 						<div className={styles.dispatchFoot}>
 							{chosen === undefined ? null : (
 								<span className={styles.dispatchHint} data-dispatch-summary="">
-									{[agentCliLabel(chosen.agent), chosen.skills.map(skillTrigger).join(" ")]
+									{[
+										agentCliLabel(chosen.agent),
+										(chosen.summary ?? "").trim(),
+										chosen.skills.map(skillTrigger).join(" "),
+									]
 										.filter((part) => part !== "")
 										.join(" · ")}
 								</span>

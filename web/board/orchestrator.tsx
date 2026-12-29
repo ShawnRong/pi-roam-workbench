@@ -169,10 +169,20 @@ export function Runs({ held }: { held: BoardHeld }) {
 				];
 				const needs = count("asking", "review", "failed", "stalled", "stopped");
 				const write = held.can.write;
+				const pct = run.cards.length === 0 ? 0 : Math.round((done / run.cards.length) * 100);
 				return (
 					<section aria-label={run.title} className={styles.run} data-run={run.id} key={run.id} title={run.goal}>
 						<b className={styles.runTitle}>{run.title}</b>
-						<progress aria-label={t("runDone", done, run.cards.length)} max={run.cards.length} value={done} />
+						<div
+							aria-label={t("runDone", done, run.cards.length)}
+							aria-valuemax={run.cards.length}
+							aria-valuemin={0}
+							aria-valuenow={done}
+							className={styles.runBar}
+							role="progressbar"
+						>
+							<span className={styles.runBarFill} style={{ inlineSize: `${pct}%` }} />
+						</div>
 						<span className={styles.quiet}>{parts.join(" · ")}</span>
 						{needs === 0 ? null : (
 							<span className={styles.mark} data-tone="warning">

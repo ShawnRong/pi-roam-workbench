@@ -4,7 +4,7 @@ import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { Card, CardId, Job } from "../contract.ts";
 import { BLOCKED_LABEL, PHASE_LABEL } from "../labels.ts";
 import { messages } from "../messages.ts";
-import { isDone, type Mark, markOf } from "../shared/cards.ts";
+import { graphOf, isDone, type Mark, markOf } from "../shared/cards.ts";
 
 /** The texts in the reader's language. */
 export function useT() {
@@ -66,10 +66,18 @@ function lineOf(card: Card, mark: Mark, byId: ReadonlyMap<CardId, Card>, t: T): 
 		return said === "" ? plain(card.excerpt) : said;
 	}
 	if (mark === "blocked") {
-		const waits = card.blockedBy.map((id) => byId.get(id)).filter((each) => each !== undefined && !isDone(each));
-		const names = waits.map((each) => `#${each!.number}`).join(", ");
-		return card.autoStart ? `${names} · ${t("willStart")}` : names;
+		const gate = graphOf(byId).gate(card.id);
+		if (gate.state === "broken") {
+			const first = gate.broken[0];
+			return first === undefined ? "" : t("planBroken", first.title);
+		}
+		if (gate.state === "waiting") {
+			const names = gate.waitingOn.map((each) => `#${each.number}`).join(", ");
+			return card.autoStart ? `${names} · ${t("willStart")}` : names;
+		}
 	}
+	const counts = graphOf(byId).subtaskCounts(card.id);
+	if (counts !== null) return t("subtaskCount", counts.done, counts.total);
 	if (card.progress !== "" && card.stage === "working") return card.progress;
 	if (card.stage === "working" && card.dispatch !== null) return t(PHASE_LABEL[card.dispatch.phase]);
 	return isDone(card) ? firstLine(card.summary) : plain(card.excerpt);

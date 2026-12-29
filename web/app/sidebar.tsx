@@ -48,7 +48,11 @@ export function Rail({
 			>
 				<TaskAltIcon />
 				<span className={styles.grow}>{t("todo")}</span>
-				{todo === 0 ? null : <span className={styles.count}>{todo}</span>}
+				{todo === 0 ? null : (
+					<span className={styles.count} data-urgent="">
+						{todo}
+					</span>
+				)}
 			</a>
 			<InboxRow all={all} here={home === "inbox"} />
 			<a
@@ -68,7 +72,7 @@ export function Rail({
 				const needs = todoOf(cards, me).length;
 				const target = { kind: "thing", workspace: board.workspace, thing: board.thing } as const;
 				return (
-					<div key={board.thing}>
+					<div className={styles.railGroup} key={board.thing}>
 						<a
 							aria-current={
 								card === undefined && (focus === board.thing || focus === board.workspace) ? "page" : undefined
@@ -78,7 +82,11 @@ export function Rail({
 							title={t("boardCounts", running.length, needs)}
 						>
 							<span className={styles.grow}>{board.place}</span>
-							{needs === 0 ? null : <span className={styles.count}>{needs}</span>}
+							{needs === 0 ? null : (
+								<span className={styles.count} data-urgent="">
+									{needs}
+								</span>
+							)}
 						</a>
 						{running.map((each) => (
 							<a
@@ -124,7 +132,11 @@ function InboxRow({ all, here }: { all: Boards; here: boolean }) {
 		<a aria-current={here ? "page" : undefined} className={styles.railRow} href={homePath(["~inbox"], BoardApp)}>
 			<InboxIcon />
 			<span className={styles.grow}>{t("inbox")}</span>
-			{count === 0 ? null : <span className={styles.count}>{count}</span>}
+			{count === 0 ? null : (
+				<span className={styles.count} data-urgent="">
+					{count}
+				</span>
+			)}
 		</a>
 	);
 }
