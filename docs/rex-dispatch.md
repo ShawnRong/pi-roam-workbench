@@ -1,5 +1,12 @@
 # Dispatching a task to an agent in a Rex session
 
+> **Note (Workbench 0.5.0):** this document describes the Rex dispatch rules, kept as they are. Since 0.5.0 the board
+> around them is Kanbanestrator's: a dispatch belongs to a **card** (not a numbered task on a board value), it runs in
+> the card's **git worktree**, and its phase maps onto the card's state — `working`/`starting` → Working and busy,
+> `blocked` → **asking** (with the message and the reply controls), `done` → the card is offered for **review**,
+> `error` (including a stall) → a problem on the card, a person's stop → stopped. Deliveries (comments, request
+> changes, landing hand-backs) go into the same pane with `rex send`; when the pane is gone a fresh dispatch carries
+> them in its prompt. Reviews are the board's own state, not Pi requests. `task` below reads `card` throughout.
 A ticket on the board is handed to a coding agent CLI — Claude Code, Pi, Antigravity — running in a Rex terminal,
 and the ticket's status follows what that agent does: it runs, it waits for the person, it finishes, it
 fails or it goes quiet. This document is the design and matches the current implementation (§8): dispatch templates and
@@ -51,7 +58,8 @@ terminal; Rex stores a record per `id` and exposes it two ways:
   `{"records":[{"state":"blocked","kind":"permission","msg":"approve Write: /…/hello.txt","app":"claude-code","effective_app":"claude-code","updated_at":"…"}]}`.
 
 A record: `state` ∈ `idle · working · done · blocked · error`, and with `blocked` a `kind` ∈
-`permission · question · auth` and a one-line `msg` already decoded; `progress` (0–100) optional. Claude Code reports
+`permission · question · auth` and a one-line message already decoded (`msg`; the reader also accepts `message` when
+`msg` is absent, both in snapshots and in event records); `progress` (0–100) optional. Claude Code reports
 `idle` for an instant at startup (before its first `working`), when the person interrupts a turn in the pane with Esc
 (`working` → `idle`; the next message the person types goes back to `working`), and never after `done` (Esc at the
 finished prompt leaves it `done`). Records are cleared
@@ -181,12 +189,18 @@ dispatch: {
   lastEventAt: number,  // ms since epoch of the last status update written to the board
   finishedAt: number,   // 0 while live; ms since epoch when phase reaches done or error
   exitCode?: number,
+  pane?: {              // read when the run blocks or stalls; shown to people, never used for the phase
+    foreground?: string, // process.foreground's program name or command
+    title?: string,      // the pane title
+    inputMode?: string,  // e.g. "echo=on canonical=off signals=on"
+    readAt: number,      // ms since epoch
+  },
 }
 ```
 
 It is the ticket's link to its Rex session and its last known phase: the listener rebuilds the phase from the
 snapshot and rewrites it, the card shows it (a blocked or failed card says what it waits for; a running card shows how
-long), and a second dispatch is refused while one is live (`starting`, `working`, or `blocked`). The `agent` field
+long; when blocked or stalled, a quiet line names the pane's foreground, title and input modes), and a second dispatch is refused while one is live (`starting`, `working`, or `blocked`). The `agent` field
 names the CLI; `tokens` stays 0 until a source for it exists (see Open questions).
 
 ## 5. Lifecycle
@@ -220,9 +234,13 @@ names the CLI; `tokens` stays 0 until a source for it exists (see Open questions
 7. **Cancel.** `cancelDispatch` removes the block from `DispatchWatch` first (so closing the pane is not misread as an
    error), calls `rex block close` (ignoring errors if the pane is already gone), drops the `dispatch` record, sets
    `status: "todo"` and `startedAt: 0`, and refreshes the ticket mirror.
-8. **Restart.** Rex keeps the session and its records; `DispatchWatch` persists watched blocks in its `Watched` table,
-   re-reads `program_status` for every watched block on start, and restarts the `rex events --all --json` stream
-   (retrying after 2 seconds if the stream exits unexpectedly).
+8. **Restart.** Rex keeps the session and its records; `DispatchWatch` persists watched blocks in its `Watched` table
+   and re-reads `program_status` for every watched block on start of each stretch. When the `rex events --all --json`
+   stream exits unexpectedly, the listener waits 2 seconds, bumps its wake-up so the outer loop ends that stretch and
+   starts the next: it reconciles every watched session with `rex block ls`, reads the snapshots again, and starts a
+   fresh stream. A watcher whose block is no longer in `block ls`, or whose `program_status` answers `not found`, is
+   folded as `the pane closed` (or keeps `done`/`error` if it already reached one) and leaves the watch; a block list
+   or status that fails for another reason decides nothing, so a temporarily unavailable Rex closes no cards.
 
 After a dispatch completes the board leaves the Rex session open by default — the pane is the evidence.
 
@@ -289,9 +307,11 @@ pane's label is `#<number> <title>` (single line, capped at 120 chars), so the s
   writing `.pi-roam/issues/`, `INDEX.md`, and `.pi-roam/.gitignore` (`*`), refreshed on every task write and dispatch.
 - `dispatch-prompt.ts` — pure parser for captured terminal screens: `trimCapture` (16k char cap) and
   `parseDispatchPrompt` (28-line tail and contiguous numbered option menus carrying a `❯`/`>`/`▸` cursor marker).
-- `rex.ts` — the Rex CLI runner: `session ls`, `block ls`, `block call … process` (falling back to `pwd`),
-  `block call … program_status`, `events --all --json` (stream), `new`, `split`, `run`, `capture --trim`, `send`,
-  `send-key`, `block close`, `session kill`; and `resolveRex` (`REX_BIN_DIR`, `PATH`, the Rex app bundle).
+- `rex.ts` — the Rex CLI runner: `session ls`, `block ls` (and `listWatchedBlocks`, which tells an unreadable list
+  from an empty one), `block call … process` (falling back to `pwd`), `block call … program_status` (a discriminated
+  snapshot: records, `not_found`, or another error), `block call … title` / `input_mode` / `process` for optional pane
+  details, `events --all --json` (stream), `new`, `split`, `run`, `capture --trim`, `send`, `send-key`, `block close`,
+  `session kill`; and `resolveRex` (`REX_BIN_DIR`, `PATH`, the Rex app bundle).
 - `dispatch.ts` — which session the agent runs in: remembered sessions from any task's `dispatch.sessionId` that are
   still alive in `rex session ls`, then any other session with a pane working in the same folder (up to 64 panes
   probed); reusing a session opens a new tab (`rex run`), and only when none match does it create a new session
@@ -301,9 +321,13 @@ pane's label is `#<number> <title>` (single line, capped at 120 chars), so the s
   interruption, `blocked` with `"interrupted in Rex"`), `readRexEvent` for `rex events --json`, terminal ends (exit 0
   → `done`, non-zero → `error` with exit code, pane closed or session destroyed → `error`), and stall.
 - `watch.ts` — the listener (`DispatchWatch`), a local object of the server facet backed by the `Watched` table:
-  one `rex events --all --json` stream while any block is watched (2s retry on unexpected end), `program_status`
-  snapshots on start, 30s stall timer (`DISPATCH_STALL_MS`), and phase changes written back through `applyDispatch`.
-  Blocks stay watched across turns until cancelled, closed, or their session is destroyed.
+  one `rex events --all --json` stream while any block is watched; a stream that ends by itself wakes the outer loop
+  after 2 seconds so the next stretch reconciles each session with `rex block ls`, reads `program_status` snapshots
+  (telling `ok`, `not_found` and other errors apart), and starts a fresh stream. A block missing from `block ls` or
+  answering `not_found` folds as closed and leaves the watch; read failures leave the last fold alone. Also a 30s
+  stall timer (`DISPATCH_STALL_MS`), phase writes carrying `blockId` (stale writes are dropped), and optional pane
+  details (`process`, `title`, `input_mode`) read when a run blocks or stalls. Blocks stay watched across turns until
+  cancelled, closed, or their session is destroyed.
 - `server.ts` — `Board` value version 4 (migrating v1–v3, folding `stuck` into `pending` and adding `done`), ticket
   mirroring (`mirrorTickets`), and handlers for `saveDispatchTemplates`, `dispatchTask`, `applyDispatch`,
   `cancelDispatch`, `captureDispatch`, and `replyDispatch`.
@@ -318,8 +342,7 @@ pane's label is `#<number> <title>` (single line, capped at 120 chars), so the s
   (against a faux `rex` in `fake-rex.ts`), `worker.test.ts`, `task.test.tsx`, `task-pane.test.tsx`.
 
 **Not yet**: tokens stay 0 (Rex has no count); `pi` and `agy` OSC 7501 reporting are unmeasured; what a person's own
-status drag does while a dispatch is live (§10); detecting blocks/sessions that disappeared while the server was
-stopped (`programStatus` treats `not found` as an empty snapshot rather than an ended block).
+status drag does while a dispatch is live (§10).
 
 ## 9. What the proof of concept showed
 
@@ -352,9 +375,12 @@ live interactive agent, and `{"session_id":…}` when a session is destroyed; `c
   board cannot tell which answer settled which. The task sheet mitigates this by re-capturing the screen
   (`captureDispatch` → `rex capture --trim`) whenever `lastEventAt` or `message` changes or the person clicks Refresh,
   and parsing the last highlighted numbered menu (`dispatch-prompt.ts`).
-- **Disappeared blocks across restarts.** On restart `watch.ts` calls `program_status` per watched block, and `rex.ts`
-  maps `not found` to an empty record list rather than an error, so a block or session that vanished while the server
-  was down stays in its last recorded phase until cancelled. Checking `rex block ls` on startup would catch it.
+- **Disappeared blocks across restarts (resolved).** On every stretch of the listener (start, list change, stream
+  restart) `watch.ts` reconciles each watched session with `rex block ls`. A block not in the list is folded as
+  `closed` (`the pane closed`); one whose `program_status` answers `not found` is too. A block that already reached
+  `done` or `error` before vanishing keeps that fold (so a `done` block still goes to review). When the block list or
+  snapshot fails for another reason (Rex down, connection refused), nothing is judged gone and the last fold stays;
+  the next stretch tries again.
 - **Closing.** After `in_review`, does the board close the session for the person (and when), or leave it? Currently
   left to the person so the pane remains available for review.
 - **The board's own status edits vs. phase.** `updateTask` changes `status` without touching `dispatch`, so a person

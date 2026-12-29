@@ -1,7 +1,7 @@
 // The project's ADR log in a session's area: the view behind the "ADR" entry of the area's "+" menu. Mirrors
 // `task-pane.tsx`: resolves the session's parent project and hosts that project's ADR thing in its `workbench.adr` view.
 
-import { Skeleton, Text } from "@earendil-works/elanor-react";
+import { EmptyState, Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import {
@@ -12,7 +12,6 @@ import {
 	useThings,
 	useWorkspace,
 } from "@earendil-works/pi-roam/v1/web";
-import styles from "./adr.module.css";
 import { AdrKind, AdrView } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -66,8 +65,12 @@ function AdrLog({ project }: { readonly project: WorkspaceId }) {
 /** A note in the ADR log's place, where there is no ADR log to draw. */
 function Note({ text }: { readonly text: string }) {
 	return (
-		<Text className={styles.empty} data-adr-pane-note="">
-			{text}
-		</Text>
+		<EmptyState.Root data-adr-pane-note="">
+			<EmptyState.Body>
+				<EmptyState.Copy>
+					<EmptyState.Title level={2}>{text}</EmptyState.Title>
+				</EmptyState.Copy>
+			</EmptyState.Body>
+		</EmptyState.Root>
 	);
 }

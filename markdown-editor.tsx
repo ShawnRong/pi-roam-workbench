@@ -6,8 +6,8 @@ import { MarkdownBlock, MarkdownRoot, useMarkdownBlocks } from "@earendil-works/
 import { Field } from "@earendil-works/elanor-react";
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import styles from "./markdown-editor.module.css";
 import { messages } from "./messages.ts";
-import styles from "./task.module.css";
 
 /** Where the block being written sits in the text: from its first character to where its source ends. */
 interface Written {

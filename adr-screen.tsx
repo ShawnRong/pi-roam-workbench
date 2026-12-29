@@ -5,13 +5,12 @@
 import { MarkdownBlock, MarkdownRoot, useMarkdownBlocks } from "@earendil-works/elanor-markdown/react";
 import {
 	Button,
-	Chip,
 	Dropdown,
 	EmptyState,
 	Field,
 	IconButton,
 	Input,
-	Search,
+	SegmentedControl,
 	Stack,
 	Tooltip,
 } from "@earendil-works/elanor-react";
@@ -23,14 +22,16 @@ import {
 	DeleteIcon,
 	EditIcon,
 	ErrorLine,
+	SearchField,
 	SheetFrame,
 	type ThingViewProps,
+	TitleRow,
 	useAction,
 	useMessages,
 	usePopup,
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import styles from "./adr.module.css";
 import {
 	ADR_BODY_MAX,
@@ -66,6 +67,44 @@ function formatShortDate(ms: number): string {
 	return new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+/** Search and the new-decision action, shared by the page title and the pane (whose tab already names it). */
+function AdrTools({
+	adrs,
+	query,
+	setQuery,
+	write,
+	onNew,
+}: {
+	readonly adrs: number;
+	readonly query: string;
+	readonly setQuery: (query: string) => void;
+	readonly write: boolean;
+	readonly onNew: () => void;
+}) {
+	const { t } = useMessages(messages);
+	return (
+		<div className={styles.barEnd}>
+			{adrs === 0 ? null : (
+				<div className={styles.search}>
+					<SearchField
+						autoFocus={false}
+						clearLabel={t("clearSearch")}
+						data={{ "data-adr-search": "" }}
+						placeholder={t("adrSearchPlaceholder")}
+						value={query}
+						onChange={setQuery}
+					/>
+				</div>
+			)}
+			{write ? (
+				<Button data-adr-new="" density="compact" hierarchy="primary" iconStart={<AddIcon />} onClick={onNew}>
+					{t("newTask")}
+				</Button>
+			) : null}
+		</div>
+	);
+}
+
 /** The project's ADR log view. */
 export function AdrScreen({ workspace, held }: ThingViewProps<typeof AdrKind, typeof ADR_READ>) {
 	const { t } = useMessages(messages);
@@ -99,6 +138,23 @@ export function AdrScreen({ workspace, held }: ThingViewProps<typeof AdrKind, ty
 
 	const editing = selected !== undefined && editingNumber === selected.number;
 
+	// In a narrow pane the paper covers the index. Escape dismisses it and returns focus to that decision.
+	useEffect(() => {
+		if (!narrowOpen || editing || sheet.isOpen(NEW_SHEET)) return;
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			const target = event.target;
+			if (target instanceof HTMLElement && target.closest("input, textarea, [contenteditable='true']") !== null)
+				return;
+			event.preventDefault();
+			setNarrowOpen(false);
+			const number = selected?.number;
+			if (number !== undefined) document.querySelector<HTMLElement>(`[data-adr-item="${number}"]`)?.focus();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [narrowOpen, editing, selected, sheet]);
+
 	const openNew = () => sheet.open(NEW_SHEET);
 	const closeNew = () => {
 		if (sheet.isOpen(NEW_SHEET)) sheet.close();
@@ -123,36 +179,24 @@ export function AdrScreen({ workspace, held }: ThingViewProps<typeof AdrKind, ty
 
 	return (
 		<div className={styles.screen} data-adr-screen={workspace}>
-			<header className={styles.bar}>
-				<div className={styles.barStart}>
-					<h1 className={styles.title}>{t("adrView")}</h1>
+			<TitleRow
+				actions={
+					<AdrTools
+						adrs={adrs.length}
+						onNew={openNew}
+						query={query}
+						setQuery={setQuery}
+						write={write !== undefined}
+					/>
+				}
+				level={1}
+				line={
 					<span className={styles.subtitle}>
 						{adrs.length === 0 ? t("adrSubtitle") : t("adrCountSummary", adrs.length)}
 					</span>
-				</div>
-				<div className={styles.barEnd}>
-					<Search
-						aria-label={t("adrSearchPlaceholder")}
-						data-adr-search=""
-						density="compact"
-						placeholder={t("adrSearchPlaceholder")}
-						rootClassName={styles.search}
-						value={query}
-						onValueChange={setQuery}
-					/>
-					{write === undefined ? null : (
-						<Button
-							data-adr-new=""
-							density="compact"
-							hierarchy="primary"
-							iconStart={<AddIcon />}
-							onClick={openNew}
-						>
-							{t("newTask")}
-						</Button>
-					)}
-				</div>
-			</header>
+				}
+				name={t("adrView")}
+			/>
 
 			{adrs.length === 0 ? (
 				<div className={styles.emptyWrap}>
@@ -175,31 +219,30 @@ export function AdrScreen({ workspace, held }: ThingViewProps<typeof AdrKind, ty
 			) : (
 				<>
 					<div className={styles.filters} data-adr-filters="">
-						<Chip.Root
-							aria-pressed={filter === "all"}
-							data-adr-filter="all"
-							render={<button type="button" onClick={() => setFilter("all")} />}
-							variant={filter === "all" ? "soft" : "outline"}
+						<SegmentedControl.Root
+							aria-label={t("adrView")}
+							density="compact"
+							value={[filter]}
+							onValueChange={(group) => {
+								const next = group[0];
+								if (next !== undefined) setFilter(next as Filter);
+							}}
 						>
-							<Chip.Label>{t("all")}</Chip.Label>
-							<span className={styles.chipCount} data-adr-filter-count="all">
-								{searched.length}
-							</span>
-						</Chip.Root>
-						{ADR_STATUSES.map((status) => (
-							<Chip.Root
-								aria-pressed={filter === status}
-								data-adr-filter={status}
-								key={status}
-								render={<button type="button" onClick={() => setFilter(status)} />}
-								variant={filter === status ? "soft" : "outline"}
-							>
-								<Chip.Label>{t(ADR_STATUS_LABEL[status])}</Chip.Label>
-								<span className={styles.chipCount} data-adr-filter-count={status}>
-									{counts[status]}
+							<SegmentedControl.Item data-adr-filter="all" value="all">
+								{t("all")}{" "}
+								<span className={styles.chipCount} data-adr-filter-count="all">
+									{searched.length}
 								</span>
-							</Chip.Root>
-						))}
+							</SegmentedControl.Item>
+							{ADR_STATUSES.map((status) => (
+								<SegmentedControl.Item data-adr-filter={status} key={status} value={status}>
+									{t(ADR_STATUS_LABEL[status])}{" "}
+									<span className={styles.chipCount} data-adr-filter-count={status}>
+										{counts[status]}
+									</span>
+								</SegmentedControl.Item>
+							))}
+						</SegmentedControl.Root>
 					</div>
 
 					{visible.length === 0 ? (
@@ -444,11 +487,11 @@ function AdrPaper({
 				)}
 			</div>
 
-			<h2 className={styles.docTitle} data-adr-doc-title="">
+			<h2 className={styles.docTitle} data-adr-doc-title="" data-selectable="">
 				{adr.title}
 			</h2>
 
-			<div className={styles.docMeta}>
+			<div className={styles.docMeta} data-selectable="">
 				<span>{t("adrCreated", formatShortDate(adr.createdAt))}</span>
 				<span aria-hidden="true" className={styles.metaDot}>
 					·
@@ -494,7 +537,7 @@ function AdrPaper({
 			<ErrorLine text={removeAction.error} />
 			<hr className={styles.divider} />
 
-			<div className={styles.prose} data-adr-prose="">
+			<div className={styles.prose} data-adr-prose="" data-selectable="">
 				{adr.body.trim() === "" ? (
 					<p className={styles.proseEmpty}>{t("adrEmptyBody")}</p>
 				) : (
@@ -526,12 +569,11 @@ function RenderedMarkdownBlocks({ text }: { readonly text: string }) {
 	);
 }
 
-/** A status pill with its colored dot. */
+/** A status pill, the same quiet shape the task board's badges use. */
 function StatusBadge({ status }: { readonly status: AdrStatus }) {
 	const { t } = useMessages(messages);
 	return (
 		<span className={styles.badge} data-adr-badge={status} data-adr-status={status}>
-			<span aria-hidden="true" className={styles.badgeDot} />
 			{t(ADR_STATUS_LABEL[status])}
 		</span>
 	);

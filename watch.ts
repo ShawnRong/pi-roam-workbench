@@ -1,74 +1,71 @@
 // The Rex side listener of the board's dispatches: one `rex events --all --json` stream and, per watched block, the
-// fold of its program status records (dispatch-watch.ts). A phase that moves changes its task on the board through
-// `applyDispatch` — in progress while the agent works, pending with what it waits for while it is blocked, in review
-// when it is done, or pending on a failure or when it goes quiet while working. The blocks watched live in a table of
-// their own, so a restart of the server (or a reload of this plugin) reads each block's `program_status` snapshot
-// and carries on.
+// fold of its program status records (dispatch-watch.ts). A phase that moves is handed to the engine (`onChange`),
+// which writes it onto its card — working while the agent works, blocked (asking) while it waits for a person, done
+// when it is done, error on a failure or when it goes quiet while working. The blocks watched live in a table of their
+// own, so a restart of the server (or a reload of this plugin) reads each block's `program_status` snapshot and carries
+// on.
 
 import {
 	type Ctx,
 	type FacetHost,
-	int,
 	method,
+	nullable,
 	obj,
 	type PiRoamPrincipal,
-	queries,
 	query,
-	type Reference,
 	reportError,
 	type Static,
 	str,
-	ThingId,
 	until,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { TaskKind } from "./contract.ts";
+import { BoardId, CardId } from "./contract.ts";
 import { BlockStatus, type Folded, readRexEvent } from "./dispatch-watch.ts";
-import { DISPATCH_MESSAGE_MAX, DISPATCH_STALL_MS, formatElapsed } from "./domain.ts";
+import { DISPATCH_STALL_MS, formatElapsed } from "./domain.ts";
 import { workbenchPlugin } from "./plugin.ts";
-import type { RexRunner } from "./rex.ts";
+import type { RexPaneInfo, RexRunner } from "./rex.ts";
 
-/** One block a dispatch runs in, and the task whose sheet reads it. */
-const WatchedBoard = obj({
-	board: ThingId,
+/** One block a dispatch runs in, and the card whose sheet reads it. */
+const WatchedRun = obj({
+	board: BoardId,
 	workspace: WorkspaceId,
-	number: int({ min: 1 }),
+	card: CardId,
 	sessionId: str({ max: 200 }),
 	blockId: str({ max: 200 }),
 });
 
-/** One watched block (see `WatchedBoard`). */
-type WatchedBoard = Static<typeof WatchedBoard>;
+/** One watched block (see `WatchedRun`). */
+export type WatchedRun = Static<typeof WatchedRun>;
 
-/** The blocks being followed: added when a task is dispatched, removed when its dispatch is cancelled or ends. */
-const Watched = workbenchPlugin.table("watched", {
+/** The blocks being followed: added when a card is dispatched, removed when its dispatch is cancelled or ends. */
+const Watched = workbenchPlugin.table("dispatch-watched", {
 	version: 1,
 	columns: {
-		board: str<ThingId>(),
+		board: str<BoardId>(),
 		workspace: str<WorkspaceId>(),
-		number: int(),
+		card: str<CardId>(),
 		sessionId: str(),
 		blockId: str(),
 	},
-	key: ["board", "number"],
+	key: ["board", "card"],
 });
 
 /** The list of watched blocks and the two writes on it: the board's dispatch methods keep it. */
-export const DispatchWatch = workbenchPlugin.local("watch", {
+export const DispatchWatch = workbenchPlugin.local("dispatch-watch", {
 	version: 1,
 	params: {},
 	members: {
-		watched: queries(WatchedBoard, { all: obj({}) }),
+		of: method(obj({ board: BoardId, card: CardId }), nullable(WatchedRun)),
 		add: method(
 			obj({
-				board: ThingId,
+				board: BoardId,
 				workspace: WorkspaceId,
-				number: int({ min: 1 }),
+				card: CardId,
 				sessionId: str({ max: 200 }),
 				blockId: str({ max: 200 }),
 			}),
 		),
-		remove: method(obj({ board: ThingId, number: int({ min: 1 }) })),
+		remove: method(obj({ board: BoardId, card: CardId })),
 	},
 });
 
@@ -80,15 +77,18 @@ const EVENTS_RETRY_MS = 2_000;
 
 /** What the listener keeps of one block: its fold, and the phase it last wrote to the board. */
 interface Target {
-	readonly row: WatchedBoard;
+	readonly row: WatchedRun;
 	readonly status: BlockStatus;
 	wrote: Folded | undefined;
 	/** The writes to the board, one after another. */
 	queue: Promise<void>;
 }
 
+/** What the listener tells the engine: which block moved, what it says now, and optional pane details to show. */
+export type DispatchChange = (row: WatchedRun, folded: Folded, pane?: RexPaneInfo) => void;
+
 /** Serves the listener on `host`, with `rex` to run: it is live for the plugin's life. */
-export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): void {
+export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRunner, onChange: DispatchChange): void {
 	host.serve(DispatchWatch, (_params, self) => {
 		const watched = self.table(Watched);
 		/** Bumped whenever the watched list changes: the listener takes the new list. */
@@ -97,10 +97,15 @@ export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRun
 		/** Each block's fold, kept across the stream's restarts. */
 		const statuses = new Map<string, BlockStatus>();
 		/** A block that ended (its pane closed, its session gone): no more will be said of it, so it leaves the table. */
-		const drop = async (row: WatchedBoard, ctx: Ctx<PiRoamPrincipal>) => {
+		const drop = async (row: WatchedRun, ctx: Ctx<PiRoamPrincipal>) => {
+			let removed = false;
 			try {
 				await self.tx(async (tx) => {
-					tx.delete(watched, { board: row.board, number: row.number });
+					// A card dispatched again has a new row under the same key: an old stretch's drop leaves it.
+					const current = await tx.get(watched, { board: row.board, card: row.card });
+					if (current === undefined || current === null || current.blockId !== row.blockId) return null;
+					tx.delete(watched, { board: row.board, card: row.card });
+					removed = true;
 					return null;
 				}, ctx);
 			} catch (error) {
@@ -108,18 +113,18 @@ export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRun
 				reportError(`workbench: could not drop ${row.blockId} from the watch`, error, ctx);
 				return;
 			}
-			bump();
+			if (removed) bump();
 		};
 
 		self.onLive(async (ctx) => {
 			for (;;) {
-				const rows: WatchedBoard[] = [];
+				const rows: WatchedRun[] = [];
 				for await (const row of watched.rows(query(Watched), ctx)) rows.push(row);
 				const seen = bumped.value;
 				// A changed list (or this loop starting again) is the list the stream follows; nothing watched, no stream.
 				if (rows.length > 0) {
 					const stop = new AbortController();
-					const running = follow(rex, rows, statuses, (row) => drop(row, ctx), stop.signal, ctx);
+					const running = follow(rex, rows, statuses, onChange, (row) => drop(row, ctx), stop.signal, ctx, bump);
 					try {
 						await until(bumped, (value) => value !== seen, ctx);
 					} finally {
@@ -133,11 +138,7 @@ export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRun
 		});
 
 		return {
-			watched: self.queries(
-				watched,
-				{ map: (row) => row },
-				{ all: (_args: Record<never, never>) => query(Watched) },
-			),
+			of: (key, ctx) => self.tx(async (tx) => (await tx.get(watched, key)) ?? null, ctx),
 			add: async (row, ctx) => {
 				await self.tx(async (tx) => {
 					tx.put(watched, row);
@@ -146,9 +147,9 @@ export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRun
 				bump();
 				return null;
 			},
-			remove: async ({ board, number }, ctx) => {
+			remove: async ({ board, card }, ctx) => {
 				await self.tx(async (tx) => {
-					tx.delete(watched, { board, number });
+					tx.delete(watched, { board, card });
 					return null;
 				}, ctx);
 				bump();
@@ -161,56 +162,65 @@ export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRun
 /** Follows `rows` until `signal` aborts: the snapshots first, then the events, and the stall rule on a clock. */
 async function follow(
 	rex: RexRunner,
-	rows: readonly WatchedBoard[],
+	rows: readonly WatchedRun[],
 	statuses: Map<string, BlockStatus>,
-	drop: (row: WatchedBoard) => void,
+	onChange: DispatchChange,
+	drop: (row: WatchedRun) => Promise<void>,
 	signal: AbortSignal,
 	ctx: Ctx<PiRoamPrincipal>,
+	restart: () => void,
 ): Promise<void> {
 	const byBlock = new Map<string, Target>();
-	const refs = new Map<string, Reference<typeof TaskKind.contract>>();
 	const heard = new Map<string, number>();
-	// A block no longer watched keeps no fold (a re-dispatched task has a new one).
+	// A block no longer watched keeps no fold (a re-dispatched card has a new one).
 	const live = new Set(rows.map((row) => row.blockId));
 	for (const blockId of [...statuses.keys()]) if (!live.has(blockId)) statuses.delete(blockId);
 
-	/** The board's reference: held for this stretch of the listener, one per board (`ctx.get` is the server's own). */
-	const boardOf = async (row: WatchedBoard): Promise<Reference<typeof TaskKind.contract>> => {
-		const key = `${row.workspace}|${row.board}`;
-		const held = refs.get(key);
-		if (held !== undefined) return held;
-		const params = { workspace: row.workspace, thing: row.board } as never;
-		const ref = (await ctx.get(TaskKind.contract, params)) as Reference<typeof TaskKind.contract>;
-		refs.set(key, ref);
-		return ref;
-	};
-
-	/** Writes `target`'s phase to its task, when it moved; one write at a time per block. */
+	/** Tells the engine `target`'s phase, when it moved; one tell at a time per block. */
 	const push = (target: Target) => {
+		const isAborted = () => ctx.abortSignal?.aborted === true;
 		target.queue = target.queue.then(async () => {
 			// A restarted stretch of the listener still owes the board what it saw; only the plugin's own end stops a write.
-			if (ctx.abortSignal?.aborted === true) return;
+			if (isAborted()) return;
 			const folded = target.status.folded;
 			if (folded === undefined || sameFolded(target.wrote, folded)) return;
+			// A blocked or stalled run gets its pane's details read for a person; it never changes the phase.
+			let pane: RexPaneInfo | undefined;
+			if (folded.phase === "blocked" || folded.stalled === true) {
+				const info = await rex.paneInfo(target.row.sessionId, target.row.blockId);
+				if (isAborted()) return;
+				const now = target.status.folded;
+				if (now !== undefined && sameFolded(now, folded) && Object.keys(info).length > 0) pane = info;
+			}
 			target.wrote = folded;
 			try {
-				const ref = await boardOf(target.row);
-				await ref.applyDispatch!(
-					{
-						number: target.row.number,
-						phase: folded.phase,
-						...(folded.blockedKind === undefined ? {} : { blockedKind: folded.blockedKind }),
-						message: folded.message.slice(0, DISPATCH_MESSAGE_MAX),
-						...(folded.exitCode === undefined ? {} : { exitCode: folded.exitCode }),
-					},
-					ctx,
-				);
+				onChange(target.row, folded, pane);
 			} catch (error) {
-				// The board went (or refused the write): nothing more to tell it.
-				reportError(`workbench: could not apply ${folded.phase} to task #${target.row.number}`, error, ctx);
+				reportError(`workbench: could not apply ${folded.phase} to card ${target.row.card}`, error, ctx);
 			}
 		});
 	};
+
+	// Reconcile each session's watched blocks with `rex block ls`: a block that vanished while the server or the
+	// stream was down is closed. A list that cannot be read decides nothing (Rex may just be away).
+	const gone = new Map<string, "closed" | "session-destroyed">();
+	const bySession = new Map<string, WatchedRun[]>();
+	for (const row of rows) {
+		const list = bySession.get(row.sessionId) ?? [];
+		list.push(row);
+		bySession.set(row.sessionId, list);
+	}
+	await Promise.all(
+		[...bySession].map(async ([sessionId, sessionRows]) => {
+			const list = await rex.listWatchedBlocks(sessionId);
+			if (list.kind === "error") {
+				if (!signal.aborted) reportError(`workbench: could not list ${sessionId}'s blocks`, list.error, ctx);
+				return;
+			}
+			const listed = new Set(list.blocks.map((block) => block.blockId));
+			for (const row of sessionRows) if (!listed.has(row.blockId)) gone.set(row.blockId, "closed");
+		}),
+	);
 
 	// The snapshots first: what each block last reported, for dispatches that a restart found still running.
 	await Promise.all(
@@ -220,10 +230,22 @@ async function follow(
 			const target: Target = { row, status, wrote: undefined, queue: Promise.resolve() };
 			byBlock.set(row.blockId, target);
 			heard.set(row.blockId, Date.now());
+			let disappeared = gone.get(row.blockId);
 			try {
-				status.snapshot(await rex.programStatus(row.sessionId, row.blockId));
+				const snap = await rex.programStatus(row.sessionId, row.blockId);
+				if (snap.kind === "ok") status.snapshot(snap.records);
+				else if (snap.kind === "not_found") disappeared = disappeared ?? "closed";
+				else if (!signal.aborted && disappeared === undefined)
+					reportError(`workbench: could not read ${row.blockId}'s status`, snap.error, ctx);
 			} catch (error) {
-				if (!signal.aborted) reportError(`workbench: could not read ${row.blockId}'s status`, error, ctx);
+				if (!signal.aborted && disappeared === undefined)
+					reportError(`workbench: could not read ${row.blockId}'s status`, error, ctx);
+			}
+			if (disappeared !== undefined) {
+				status.apply(disappeared === "closed" ? { kind: "closed", reason: "" } : { kind: "session-destroyed" });
+				push(target);
+				await drop(target.row);
+				return;
 			}
 			push(target);
 		}),
@@ -241,7 +263,7 @@ async function follow(
 					if (target.row.sessionId !== event.sessionId) continue;
 					target.status.apply(event.change);
 					push(target);
-					drop(target.row);
+					void drop(target.row);
 				}
 				return;
 			}
@@ -252,12 +274,16 @@ async function follow(
 			push(target);
 			// The pane is gone: its last word is sent, then the block leaves the table (the list's change restarts this
 			// stretch of the listener).
-			if (event.change.kind === "closed") drop(target.row);
+			if (event.change.kind === "closed") void drop(target.row);
 		},
 		onEnd: (why) => {
 			if (signal.aborted) return;
 			reportError("workbench: rex events stopped", why, ctx);
-			retry = setTimeout(() => finished.resolve(), EVENTS_RETRY_MS);
+			// Wakes the outer loop: this stretch of the listener ends, and the next one reconciles and starts a new stream.
+			retry = setTimeout(() => {
+				if (signal.aborted) return;
+				restart();
+			}, EVENTS_RETRY_MS);
 		},
 	});
 	const stall = setInterval(() => {
@@ -290,6 +316,7 @@ function sameFolded(wrote: Folded | undefined, folded: Folded): boolean {
 		wrote.phase === folded.phase &&
 		wrote.blockedKind === folded.blockedKind &&
 		wrote.message === folded.message &&
-		wrote.exitCode === folded.exitCode
+		wrote.exitCode === folded.exitCode &&
+		wrote.stalled === folded.stalled
 	);
 }

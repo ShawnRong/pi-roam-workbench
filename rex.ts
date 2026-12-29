@@ -14,6 +14,8 @@ const exec = promisify(execFile);
 
 /** How long one `rex` call may take, and the most it may print back. */
 const TIMEOUT_MS = 30_000;
+/** How long the optional pane details (`process`, `title`, `input_mode`) may take: never slows a phase write much. */
+const PANE_TIMEOUT_MS = 5_000;
 const MAX_BUFFER = 4 * 1024 * 1024;
 
 /** The longest label a pane takes: a task's `#number title`, cut when it is longer. */
@@ -58,6 +60,24 @@ export interface RexStatusRecord {
 	readonly updated_at?: string;
 }
 
+/** The pane's own details, read for a person when a dispatch blocks or stalls; any field may be missing. */
+export interface RexPaneInfo {
+	readonly foreground?: string;
+	readonly title?: string;
+	readonly inputMode?: string;
+}
+
+/** Program status snapshots: records (possibly none), a block or session that is gone, or another failure. */
+export type RexStatusSnapshot =
+	| { readonly kind: "ok"; readonly records: readonly RexStatusRecord[] }
+	| { readonly kind: "not_found" }
+	| { readonly kind: "error"; readonly error: RexError };
+
+/** A session's block list: listed, or not readable (missing session, Rex unavailable, unrecognized shape). */
+export type RexBlockList =
+	| { readonly kind: "ok"; readonly blocks: readonly RexBlock[] }
+	| { readonly kind: "error"; readonly error: RexError };
+
 /** What a running `rex events --all --json` tells: each event as parsed JSON, and its end when it stops by itself. */
 export interface RexEventsHandlers {
 	readonly onEvent: (event: unknown) => void;
@@ -74,12 +94,16 @@ export interface RexEvents {
 export interface RexRunner {
 	listSessions(): Promise<RexSession[]>;
 	listBlocks(sessionId: string): Promise<RexBlock[]>;
+	/** Like `listBlocks`, telling a failure apart from a session with no blocks. */
+	listWatchedBlocks(sessionId: string): Promise<RexBlockList>;
 	/** The folder a terminal pane works in; none when Rex does not say. */
 	blockFolder(sessionId: string, blockId: string): Promise<string | undefined>;
 	createSession(input: RexNewInput): Promise<RexOpened & { readonly sessionId: string }>;
 	openPane(input: RexPaneInput): Promise<RexOpened>;
-	/** A block's program status records now (`program_status`); none when the block is gone. */
-	programStatus(sessionId: string, blockId: string): Promise<RexStatusRecord[]>;
+	/** A block's program status records now (`program_status`), distinguishing a gone block from an empty snapshot. */
+	programStatus(sessionId: string, blockId: string): Promise<RexStatusSnapshot>;
+	/** Optional pane details (`process`, `title`, `input_mode`); a failed read is left out, never thrown. */
+	paneInfo(sessionId: string, blockId: string): Promise<RexPaneInfo>;
 	/** Follows every event of the server (`rex events --all --json`); the stream runs until `stop`. */
 	events(handlers: RexEventsHandlers): RexEvents;
 	/** Reads a terminal pane's screen and scrollback (`rex capture --trim`). */
@@ -139,16 +163,19 @@ export class RexCli implements RexRunner {
 
 	async listBlocks(sessionId: string): Promise<RexBlock[]> {
 		const payload = parseJson(await this.#cli(["block", "ls", "-s", sessionId, "--json"]), "block ls");
-		const blocks = Array.isArray(payload) ? payload : record(payload)?.blocks;
-		if (!Array.isArray(blocks)) return [];
-		const result: RexBlock[] = [];
-		for (const item of blocks) {
-			const one = record(item);
-			const id = one === undefined ? undefined : stringField(one, "block_id");
-			if (id === undefined || id === "") continue;
-			result.push({ blockId: id, windowId: stringField(one ?? {}, "window_id") ?? "" });
+		return blocksOf(payload) ?? [];
+	}
+
+	async listWatchedBlocks(sessionId: string): Promise<RexBlockList> {
+		try {
+			const payload = parseJson(await this.#cli(["block", "ls", "-s", sessionId, "--json"]), "block ls");
+			const blocks = blocksOf(payload);
+			if (blocks === undefined) return { kind: "error", error: new RexError("rex block ls printed no block list") };
+			return { kind: "ok", blocks };
+		} catch (error) {
+			if (error instanceof RexError) return { kind: "error", error };
+			return { kind: "error", error: new RexError(`rex block ls failed: ${describe(error)}`, { cause: error }) };
 		}
-		return result;
 	}
 
 	async blockFolder(sessionId: string, blockId: string): Promise<string | undefined> {
@@ -230,19 +257,19 @@ export class RexCli implements RexRunner {
 		return { blockId, windowId: payload === undefined ? "" : (stringField(payload, "window_id") ?? "") };
 	}
 
-	async programStatus(sessionId: string, blockId: string): Promise<RexStatusRecord[]> {
+	async programStatus(sessionId: string, blockId: string): Promise<RexStatusSnapshot> {
 		try {
 			const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "program_status"]);
 			const payload = record(parseJson(stdout, "block call program_status"));
 			const records = payload === undefined ? undefined : payload.records;
-			if (!Array.isArray(records)) return [];
+			if (!Array.isArray(records)) return { kind: "ok", records: [] };
 			const result: RexStatusRecord[] = [];
 			for (const item of records) {
 				const one = record(item);
 				const state = one === undefined ? undefined : stringField(one, "state");
 				if (one === undefined || state === undefined || state === "") continue;
 				const kind = stringField(one, "kind");
-				const msg = stringField(one, "msg");
+				const msg = stringField(one, "msg") ?? stringField(one, "message");
 				const updatedAt = stringField(one, "updated_at");
 				result.push({
 					state,
@@ -251,12 +278,37 @@ export class RexCli implements RexRunner {
 					...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
 				});
 			}
-			return result;
+			return { kind: "ok", records: result };
 		} catch (error) {
-			// A block gone, or a pane that is no terminal: no records to read.
-			if (error instanceof RexError && /not found/i.test(error.message)) return [];
-			throw error;
+			if (error instanceof RexError) {
+				if (/not found/i.test(error.message)) return { kind: "not_found" };
+				return { kind: "error", error };
+			}
+			return {
+				kind: "error",
+				error: new RexError(`rex block call program_status failed: ${describe(error)}`, { cause: error }),
+			};
 		}
+	}
+
+	async paneInfo(sessionId: string, blockId: string): Promise<RexPaneInfo> {
+		const timeoutMs = Math.min(this.#timeoutMs, PANE_TIMEOUT_MS);
+		const read = async (what: string): Promise<string | undefined> => {
+			try {
+				return await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, what], timeoutMs);
+			} catch {
+				return undefined;
+			}
+		};
+		const [processOut, titleOut, inputOut] = await Promise.all([read("process"), read("title"), read("input_mode")]);
+		const foreground = processOut === undefined ? undefined : foregroundOf(processOut);
+		const title = titleOut === undefined ? undefined : titleOf(titleOut);
+		const inputMode = inputOut === undefined ? undefined : inputModeOf(inputOut);
+		return {
+			...(foreground === undefined ? {} : { foreground }),
+			...(title === undefined ? {} : { title }),
+			...(inputMode === undefined ? {} : { inputMode }),
+		};
 	}
 
 	events(handlers: RexEventsHandlers): RexEvents {
@@ -321,10 +373,10 @@ export class RexCli implements RexRunner {
 		await this.#cli(["session", "kill", sessionId]);
 	}
 
-	async #cli(args: readonly string[]): Promise<string> {
+	async #cli(args: readonly string[], timeoutMs = this.#timeoutMs): Promise<string> {
 		try {
 			const result = await exec(this.#rex(), [...args], {
-				timeout: this.#timeoutMs,
+				timeout: timeoutMs,
 				maxBuffer: MAX_BUFFER,
 				encoding: "utf8",
 				...(this.#env === undefined ? {} : { env: this.#env }),
@@ -393,6 +445,58 @@ function normalizeFolder(path: string): string {
 	const trimmed = path.trim();
 	if (trimmed.length > 1 && trimmed.endsWith("/")) return trimmed.replace(/\/+$/, "") || "/";
 	return trimmed;
+}
+
+/** The foreground program's name or command in `block call … process`, when Rex names one. */
+function foregroundOf(stdout: string): string | undefined {
+	const one = record(parseMaybeJson(stdout));
+	if (one === undefined) return undefined;
+	const foreground = one.foreground;
+	if (typeof foreground === "string") return clipped(foreground, 200);
+	const fields = record(foreground);
+	if (fields === undefined) return undefined;
+	for (const key of ["name", "comm", "command", "exe", "path"]) {
+		const found = clipped(stringField(fields, key), 200);
+		if (found !== undefined) return found;
+	}
+	const argv = fields.argv;
+	if (Array.isArray(argv) && typeof argv[0] === "string") return clipped(argv[0], 200);
+	return undefined;
+}
+
+/** The pane's title in `block call … title`: an object with `title`, or plain text. */
+function titleOf(stdout: string): string | undefined {
+	const value = parseMaybeJson(stdout);
+	if (typeof value === "string") return clipped(value, 200);
+	const one = record(value);
+	return one === undefined ? undefined : clipped(stringField(one, "title"), 200);
+}
+
+/** The pane's input modes as people read them: `echo=on canonical=off signals=on`. */
+function inputModeOf(stdout: string): string | undefined {
+	const one = record(parseMaybeJson(stdout));
+	if (one === undefined) return undefined;
+	const parts: string[] = [];
+	for (const key of ["echo", "canonical", "signals"] as const) {
+		const found = one[key];
+		if (typeof found === "boolean") parts.push(`${key}=${found ? "on" : "off"}`);
+	}
+	if (parts.length > 0) return clipped(parts.join(" "), 80);
+	return clipped(stringField(one, "mode") ?? stringField(one, "input_mode"), 80);
+}
+
+function parseMaybeJson(stdout: string): unknown {
+	try {
+		return JSON.parse(stdout.trim()) as unknown;
+	} catch {
+		return undefined;
+	}
+}
+
+function clipped(text: string | undefined, max: number): string | undefined {
+	const single = (text ?? "").replace(/\s+/g, " ").trim();
+	if (single === "") return undefined;
+	return single.length <= max ? single : single.slice(0, max);
 }
 
 /** The working directory in what `block call … process` printed: foreground, then nearest ancestor, then child. */
@@ -474,6 +578,20 @@ function parseJson(stdout: string, command: string): unknown {
 	} catch (cause) {
 		throw new RexError(`rex ${command} printed invalid JSON: ${brief(text)}`, { cause });
 	}
+}
+
+/** The blocks in `rex block ls --json`: a bare array, or an object with a `blocks` array; none for an unknown shape. */
+function blocksOf(payload: unknown): RexBlock[] | undefined {
+	const blocks = Array.isArray(payload) ? payload : record(payload)?.blocks;
+	if (!Array.isArray(blocks)) return undefined;
+	const result: RexBlock[] = [];
+	for (const item of blocks) {
+		const one = record(item);
+		const id = one === undefined ? undefined : stringField(one, "block_id");
+		if (id === undefined || id === "") continue;
+		result.push({ blockId: id, windowId: stringField(one ?? {}, "window_id") ?? "" });
+	}
+	return result;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

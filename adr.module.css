@@ -1,4 +1,8 @@
-/* The ADR decision log: editorial master-detail reader and writer; Elanor's semantic tokens only. */
+/* The ADR decision log: editorial master-detail reader and writer; Elanor's semantic tokens only.
+ *
+ * The index is a quiet rail of tinted items; the reading paper sits directly on the canvas at a comfortable measure,
+ * with its structure carried by type scale, spacing and a single hairline rather than a box around it.
+ */
 
 .screen {
 	box-sizing: border-box;
@@ -13,35 +17,12 @@
 	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-large);
 }
 
-/* Header bar */
-.bar {
-	align-items: center;
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--semantic-dimension-space-gap-medium);
-	justify-content: space-between;
-	min-inline-size: 0;
-}
-
-.barStart {
-	align-items: baseline;
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--semantic-dimension-space-gap-small);
-	min-inline-size: 0;
-}
-
-.title {
-	color: var(--semantic-color-text-primary);
-	font: var(--semantic-typography-heading-app-6);
-	margin: 0;
-}
-
 .subtitle {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 }
 
+/* Tools beside the title row. */
 .barEnd {
 	align-items: center;
 	display: flex;
@@ -64,10 +45,9 @@
 
 /* Status filter strip */
 .filters {
-	align-items: center;
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
 }
 
 .chipCount {
@@ -86,13 +66,6 @@
 	padding-block: var(--semantic-dimension-space-padding-x-large);
 }
 
-.empty {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-primary);
-	margin: var(--semantic-dimension-space-padding-x-large) 0;
-	text-align: center;
-}
-
 /* Split master-detail workspace */
 .split {
 	display: flex;
@@ -102,16 +75,15 @@
 	min-inline-size: 0;
 }
 
-/* Left decision index rail */
+/* Left decision index rail: a faint tint, no border. */
 .index {
 	background: var(--semantic-color-background-fill-secondary);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 	border-radius: var(--semantic-dimension-radius-medium);
 	box-sizing: border-box;
 	display: flex;
 	flex: 0 0 20rem;
 	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
+	gap: var(--semantic-dimension-space-gap-xx-small);
 	min-block-size: 0;
 	overflow-y: auto;
 	padding: var(--semantic-dimension-space-padding-small);
@@ -137,13 +109,13 @@
 }
 
 .item:hover {
-	background: var(--semantic-color-background-canvas);
-	border-color: var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
 
+/* The chosen decision lifts off the rail as a canvas chip with a hairline edge. */
 .item[data-adr-selected] {
 	background: var(--semantic-color-background-canvas);
-	border-color: var(--semantic-color-border-information);
+	border-color: var(--semantic-color-border-edge);
 }
 
 .item:focus-visible {
@@ -151,7 +123,7 @@
 	outline-offset: 0;
 }
 
-/* Status accent bar on each index card */
+/* One status mark per item: the thin accent on the edge; the badge only repeats its word. */
 .itemAccent {
 	border-radius: var(--semantic-dimension-radius-full);
 	flex: none;
@@ -172,7 +144,7 @@
 }
 
 .itemAccent[data-adr-status="superseded"] {
-	background: var(--semantic-color-text-secondary);
+	background: var(--semantic-color-border-primary);
 }
 
 .itemBody {
@@ -217,7 +189,7 @@
 .itemExcerpt {
 	color: var(--semantic-color-text-secondary);
 	display: -webkit-box;
-	font: var(--semantic-typography-ui-tertiary);
+	font: var(--semantic-typography-ui-secondary);
 	line-clamp: 2;
 	-webkit-line-clamp: 2;
 	-webkit-box-orient: vertical;
@@ -242,26 +214,16 @@
 	white-space: nowrap;
 }
 
-/* Status badges */
+/* Status badges: one quiet pill shape shared with the task board's badges. */
 .badge {
 	align-items: center;
-	border-radius: var(--semantic-dimension-radius-full);
+	border-radius: var(--semantic-dimension-radius-small);
 	display: inline-flex;
 	flex: none;
 	font: var(--semantic-typography-ui-tertiary);
-	font-weight: 500;
-	gap: var(--semantic-dimension-space-gap-xx-small);
-	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
 	padding-inline: var(--semantic-dimension-space-padding-x-small);
 	white-space: nowrap;
-}
-
-.badgeDot {
-	block-size: 6px;
-	border-radius: var(--semantic-dimension-radius-full);
-	display: inline-block;
-	inline-size: 6px;
-	background: currentColor;
 }
 
 .badge[data-adr-status="accepted"] {
@@ -292,6 +254,7 @@
 	min-block-size: 0;
 	min-inline-size: 0;
 	overflow-y: auto;
+	padding-inline: var(--semantic-dimension-space-padding-small);
 }
 
 .backRow {
@@ -299,50 +262,53 @@
 	margin-block-end: var(--semantic-dimension-space-gap-small);
 }
 
+/* The reading paper sits on the canvas at a measure of about 75 characters, no box around it. */
 .paper {
-	background: var(--semantic-color-background-canvas);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	border-radius: var(--semantic-dimension-radius-large, var(--semantic-dimension-radius-medium));
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-medium);
 	inline-size: 100%;
-	max-inline-size: 52rem;
-	padding: var(--semantic-dimension-space-padding-large) var(--semantic-dimension-space-padding-x-large);
+	margin-inline: auto;
+	max-inline-size: 42rem;
+	padding-block: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-large);
 }
 
 .docTop {
 	align-items: center;
 	display: flex;
-	flex-wrap: wrap;
 	gap: var(--semantic-dimension-space-gap-small);
 	justify-content: space-between;
+	min-block-size: var(--semantic-dimension-size-small);
+	min-inline-size: 0;
 }
 
 .docEyebrow {
 	align-items: center;
 	display: flex;
-	flex-wrap: wrap;
+	flex: 1 1 auto;
 	gap: var(--semantic-dimension-space-gap-x-small);
 	min-inline-size: 0;
+	white-space: nowrap;
 }
 
 .codePill {
-	background: var(--semantic-color-background-fill-secondary);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	border-radius: var(--semantic-dimension-radius-small);
-	color: var(--semantic-color-text-primary);
+	color: var(--semantic-color-text-secondary);
+	flex: none;
 	font: var(--semantic-typography-code-secondary);
 	font-variant-numeric: tabular-nums;
-	padding-block: var(--semantic-dimension-space-padding-xxx-small);
-	padding-inline: var(--semantic-dimension-space-padding-x-small);
 	white-space: nowrap;
+}
+
+.docEyebrow .badge {
+	flex: none;
 }
 
 .filePill {
 	color: var(--semantic-color-text-secondary);
+	flex: 0 1 auto;
 	font: var(--semantic-typography-code-secondary);
+	min-inline-size: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -353,11 +319,24 @@
 	display: flex;
 	flex: none;
 	gap: var(--semantic-dimension-space-gap-x-small);
+	opacity: 0;
+	transition: opacity var(--semantic-transition-feedback);
+}
+
+.paper:hover .docActions,
+.paper:focus-within .docActions {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.docActions {
+		opacity: 1;
+	}
 }
 
 .docTitle {
 	color: var(--semantic-color-text-primary);
-	font: var(--semantic-typography-heading-app-5, var(--semantic-typography-heading-app-6));
+	font: var(--semantic-typography-heading-app-4, var(--semantic-typography-heading-app-5));
 	margin: 0;
 	overflow-wrap: anywhere;
 }
@@ -375,17 +354,14 @@
 	opacity: 0.5;
 }
 
-/* Superseded banner & supersedes chips */
+/* A superseded decision says so in a line, not a banner. */
 .supersededBanner {
 	align-items: center;
-	background: var(--semantic-color-background-fill-secondary-warning);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
-	border-radius: var(--semantic-dimension-radius-medium);
 	color: var(--semantic-color-text-warning);
 	display: flex;
 	font: var(--semantic-typography-ui-secondary);
 	gap: var(--semantic-dimension-space-gap-x-small);
-	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
 }
 
 .supersededLink {
@@ -395,7 +371,6 @@
 	color: inherit;
 	cursor: pointer;
 	font: inherit;
-	font-weight: 500;
 	padding: 0;
 	text-align: start;
 	text-decoration: underline;
@@ -417,19 +392,18 @@
 .supersedesLink {
 	appearance: none;
 	background: var(--semantic-color-background-fill-secondary);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border: 0;
 	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-primary);
 	cursor: pointer;
 	font: var(--semantic-typography-code-secondary);
-	padding-block: var(--semantic-dimension-space-padding-xxx-small);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
 	padding-inline: var(--semantic-dimension-space-padding-x-small);
 	transition: background-color var(--semantic-transition-feedback);
 }
 
 .supersedesLink:hover {
-	background: var(--semantic-color-background-fill-secondary-information);
-	border-color: var(--semantic-color-border-information);
+	background: var(--semantic-color-background-fill-secondary-hover);
 }
 
 .divider {
@@ -460,10 +434,9 @@
 	margin: 0;
 }
 
-/* Criteria guide box in the New ADR sheet */
+/* Criteria guide box in the New ADR sheet: a quiet tinted note. */
 .criteriaBox {
-	background: var(--semantic-color-background-fill-secondary-information);
-	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-fill-secondary);
 	border-radius: var(--semantic-dimension-radius-medium);
 	display: flex;
 	flex-direction: column;
@@ -472,7 +445,7 @@
 }
 
 .criteriaHeading {
-	color: var(--semantic-color-text-information);
+	color: var(--semantic-color-text-primary);
 	font: var(--semantic-typography-ui-label);
 }
 
@@ -538,8 +511,12 @@
 		inline-size: 100%;
 	}
 
+	.readerWrap {
+		padding-inline: 0;
+	}
+
 	.paper {
-		padding: var(--semantic-dimension-space-padding-medium);
+		padding-block: var(--semantic-dimension-space-padding-small);
 	}
 
 	.split[data-adr-narrow-open="false"] .readerWrap {

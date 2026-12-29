@@ -28,6 +28,8 @@ export interface Folded {
 	readonly message: string;
 	/** The program's exit status, when its exit ended the run. */
 	readonly exitCode?: number;
+	/** Whether the run went quiet while working (the stall rule), not an error the agent reported. */
+	readonly stalled?: true;
 }
 
 /** What one line of `rex events --json` tells about a block (or its session). */
@@ -115,7 +117,7 @@ export class BlockStatus {
 	stalled(message: string): void {
 		if (this.#ended !== undefined) return;
 		if (this.folded?.phase !== "working") return;
-		this.#ended = { phase: "error", message };
+		this.#ended = { phase: "error", message, stalled: true };
 	}
 
 	/** Keeps `#active`: the last non-idle state was working or blocked, and idle may follow. */
@@ -222,7 +224,8 @@ function statusRecord(value: unknown): StatusRecord | undefined {
 	const state = stringOf(one?.state);
 	if (one === undefined || state === undefined || state === "") return undefined;
 	const kind = stringOf(one.kind);
-	const msg = stringOf(one.msg);
+	// Rex's snapshots and events have used both names for the message; the fold keeps `msg` either way.
+	const msg = stringOf(one.msg) ?? stringOf(one.message);
 	const updatedAt = stringOf(one.updated_at);
 	return {
 		state,

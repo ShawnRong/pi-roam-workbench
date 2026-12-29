@@ -1,6 +1,6 @@
 {
 	"name": "workbench",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"type": "module",
 	"exports": {
 		"./contract": "./contract.ts",
@@ -13,8 +13,9 @@
 		"@earendil-works/pi-roam": "^1.10.0"
 	},
 	"devDependencies": {
-		"@earendil-works/pi-roam": "1.11.0",
 		"@biomejs/biome": "2.3.5",
+		"@earendil-works/pi-roam": "1.11.0",
+		"@pierre/diffs": "1.7.3",
 		"@testing-library/dom": "10.4.2",
 		"@testing-library/user-event": "14.6.14",
 		"@types/node": "22.19.19",
@@ -25,6 +26,27 @@
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
-		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\""
-	}
+		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\"",
+		"viewer": "node viewer/build.mjs"
+	},
+	"description": "Pi Roam plugin: run a project from its Kanban board. Started cards are dispatched to coding agent CLIs in Rex panes in git worktrees of their own; landing merges and cleans up. Plus an ADR log.",
+	"files": [
+		"*.ts",
+		"*.tsx",
+		"*.css",
+		"icon.svg",
+		"server",
+		"shared",
+		"viewer",
+		"!viewer/dist",
+		"web",
+		"worker",
+		"docs/GUIDE.md",
+		"docs/DESIGN.md",
+		"docs/rex-dispatch.md",
+		"plugin.json",
+		"README.md",
+		"CHANGELOG.md",
+		"screenshots"
+	]
 }

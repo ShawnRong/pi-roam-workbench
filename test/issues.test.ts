@@ -6,26 +6,32 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
-import type { Task } from "../contract.ts";
-import { indexMarkdown, issueFileName, issueFileOf, issueMarkdown, issueSlug, materializeIssues } from "../issues.ts";
+import {
+	indexMarkdown,
+	issueFileName,
+	issueFileOf,
+	issueMarkdown,
+	issueSlug,
+	type MirrorCard,
+	materializeIssues,
+} from "../issues.ts";
 
-const TASK: Task = {
+const TASK: MirrorCard = {
 	number: 7,
 	title: "Fix login",
-	status: "in_progress",
+	stage: "working",
+	status: "working",
 	description: "## Problem Statement\n\nUsers can't log in.",
 	agent: "claude",
-	tokens: 0,
-	startedAt: 1_700_000_000_000,
-	createdAt: 1_700_000_000_000,
 	updatedAt: 1_700_000_000_000,
 };
 
-const OTHER: Task = {
+const OTHER: MirrorCard = {
 	...TASK,
 	number: 8,
 	title: "Add | export",
-	status: "todo",
+	stage: "backlog",
+	status: "backlog",
 	description: "",
 	agent: "",
 };
@@ -43,7 +49,7 @@ it("names a ticket's file by its padded number and a slug of its title", () => {
 it("writes a ticket's Markdown: its heading, its status line and its description", () => {
 	const text = issueMarkdown(TASK);
 	assert.ok(text.startsWith("# 7 Fix login\n"));
-	assert.match(text, /Status: in_progress · Agent: claude · Updated: 2023-11-14T22:13:20\.000Z/);
+	assert.match(text, /Stage: working · Column: working · Agent: claude · Updated: 2023-11-14T22:13:20\.000Z/);
 	assert.match(text, /## Problem Statement\n\nUsers can't log in\./);
 	assert.equal(issueMarkdown({ ...TASK, description: "  " }).includes("Problem Statement"), false);
 });
@@ -51,7 +57,7 @@ it("writes a ticket's Markdown: its heading, its status line and its description
 it("lists every ticket in the index, in number order, its bars escaped", () => {
 	const text = indexMarkdown([OTHER, TASK]);
 	assert.ok(text.indexOf("| 7 |") < text.indexOf("| 8 |"));
-	assert.match(text, /\| 8 \| Add \\\| export \| todo \| {2}\| \[0008-add-export\.md\]\(0008-add-export\.md\) \|/);
+	assert.match(text, /\| 8 \| Add \\\| export \| backlog \| {2}\| \[0008-add-export\.md\]\(0008-add-export\.md\) \|/);
 });
 
 let folder: string | undefined;

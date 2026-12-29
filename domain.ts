@@ -1,11 +1,6 @@
-// The board's own rules, pure TypeScript: the statuses a task moves through, how a board counts and orders its
-// tasks, how a search matches one, and how a number of tokens, an elapsed run and an age read. No Pi Roam import:
-// the contract, the server and the page all read this.
-
-/** A task's status, in the order the board's columns and the list's filters run. */
-export const TASK_STATUSES = ["todo", "in_progress", "pending", "in_review", "done"] as const;
-
-export type TaskStatus = (typeof TASK_STATUSES)[number];
+// The board's own rules, pure TypeScript: the dispatch phases a card's Rex run moves through, the agent CLIs a
+// dispatch template can run, and how an elapsed run, a token count and an age read. No Pi Roam import: the contract,
+// the server and the page all read this.
 
 /** Where a dispatch is in its run: what its agent's program status folds to (docs/rex-dispatch.md §4). */
 export const DISPATCH_PHASES = ["starting", "working", "blocked", "done", "error"] as const;
@@ -25,34 +20,10 @@ export function isLivePhase(phase: DispatchPhase): boolean {
 	return phase === "starting" || phase === "working" || phase === "blocked";
 }
 
-/** The status a dispatch's phase moves its task to (docs/rex-dispatch.md §3). */
-export function statusForPhase(phase: DispatchPhase): TaskStatus {
-	switch (phase) {
-		case "starting":
-		case "working":
-			return "in_progress";
-		case "blocked":
-		case "error":
-			return "pending";
-		case "done":
-			return "in_review";
-	}
-}
-
-/** The phase of a dispatch as a card reads it: what it is doing and, when blocked, what it waits for. */
-export interface BoardDispatch {
-	readonly agent: string;
-	readonly phase: DispatchPhase;
-	readonly blockedKind?: BlockedKind;
-	readonly message: string;
-	readonly lastEventAt: number;
-	readonly finishedAt: number;
-}
-
-/** How many characters a task's title, its agent and its description may keep: the board's bound and the form's. */
+/** How many characters a title, an agent and a description may keep: the board's bound and the form's. */
 export const TITLE_MAX = 200;
 export const AGENT_MAX = 200;
-export const DESCRIPTION_MAX = 20_000;
+export const DESCRIPTION_MAX = 50_000;
 
 /** How much a dispatch template and a dispatch keep: its id, name, agent, skills and extra prompt, and its count. */
 export const TEMPLATE_ID_MAX = 64;
@@ -67,7 +38,7 @@ export const DISPATCH_CAPTURE_MAX = 16_000;
 export const DISPATCH_REPLY_MAX = 4000;
 export const FOLDER_MAX = 1000;
 
-/** The keys a person may press in a dispatched Rex pane from the task sheet (`rex send-key`). */
+/** The keys a person may press in a dispatched Rex pane from the card's sheet (`rex send-key`). */
 export const DISPATCH_KEYS = [
 	"enter",
 	"escape",
@@ -89,8 +60,8 @@ export const DISPATCH_KEYS = [
 export type DispatchKey = (typeof DISPATCH_KEYS)[number];
 
 /**
- * Where in a project folder the board mirrors its tickets as Markdown for the agent CLIs a dispatch runs (relative to
- * the folder; `issues.ts` writes it, a dispatch's prompt names a ticket's file under it).
+ * Where in a project folder (or worktree) the board mirrors its tickets as Markdown for the agent CLIs a dispatch runs
+ * (relative to the folder; `issues.ts` writes it, a dispatch's prompt names a ticket's file under it).
  */
 export const ISSUES_DIR = ".pi-roam/issues";
 
@@ -122,58 +93,24 @@ export function parseSkills(text: string): string[] {
 		.filter((skill) => skill !== "");
 }
 
-/** What a task of the board is, for the rules below: its row and what it keeps. */
-export interface BoardTask {
-	readonly number: number;
-	readonly title: string;
-	readonly status: TaskStatus;
-	readonly description: string;
-	readonly agent: string;
-	readonly tokens: number;
-	readonly startedAt: number;
-	readonly createdAt: number;
-	readonly updatedAt: number;
-	/** Its dispatch, while its last run has one: the agent's phase and, blocked, what it waits for. */
-	readonly dispatch?: BoardDispatch | undefined;
-}
-
-/** A task's order: its number first, then its title, then nothing else. */
-export function compareTasks(a: BoardTask, b: BoardTask): number {
-	return a.number - b.number || a.title.localeCompare(b.title);
-}
-
-/** The tasks of one status, in the board's order. */
-export function tasksIn(tasks: readonly BoardTask[], status: TaskStatus): BoardTask[] {
-	return tasks.filter((task) => task.status === status).sort(compareTasks);
-}
-
-/** How many tasks each status holds: one number for every status, zero where it has none. */
-export function statusCounts(tasks: readonly BoardTask[]): Record<TaskStatus, number> {
-	const counts = { todo: 0, in_progress: 0, pending: 0, in_review: 0, done: 0 } as Record<TaskStatus, number>;
-	for (const task of tasks) counts[task.status]++;
-	return counts;
-}
-
-/** Whether a task matches a search: an empty query matches all; `#3` and `3` match the number, anything else the title. */
-export function matchesQuery(task: BoardTask, query: string): boolean {
-	const wanted = query.trim().toLowerCase();
-	if (wanted === "") return true;
-	const digits = wanted.startsWith("#") ? wanted.slice(1).trim() : wanted;
-	if (/^\d+$/.test(digits) && task.number === Number(digits)) return true;
-	return task.title.toLowerCase().includes(wanted);
-}
-
-/** Whether a task is running: in progress and past the start of its run. */
-export function isRunning(task: Pick<BoardTask, "status" | "startedAt">): boolean {
-	return task.status === "in_progress" && task.startedAt > 0;
-}
-
 /** A token count as a card shows it: 999, 70.8k, 1.2M. */
 export function formatTokens(tokens: number): string {
 	const n = Math.max(0, Math.floor(tokens));
 	if (n < 1000) return String(n);
 	if (n < 1_000_000) return `${trimZero((n / 1000).toFixed(1))}k`;
 	return `${trimZero((n / 1_000_000).toFixed(1))}M`;
+}
+
+/** The pane details read when an agent blocked or stalled, on one line for a person; empty when none. */
+export function paneLine(pane: {
+	readonly foreground?: string;
+	readonly title?: string;
+	readonly inputMode?: string;
+}): string {
+	return [pane.foreground, pane.title, pane.inputMode]
+		.map((part) => (part ?? "").trim())
+		.filter((part) => part !== "")
+		.join(" · ");
 }
 
 /** How long a run has been going: 16s, 2m 5s, 1h 2m. */

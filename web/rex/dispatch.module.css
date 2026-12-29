@@ -1,0 +1,262 @@
+/* The Rex dispatch box, its interactive prompt controls and the board dispatch templates. */
+.dispatchPane {
+	color: var(--semantic-color-text-secondary);
+	display: block;
+	font: var(--semantic-typography-ui-secondary);
+	margin-block-start: var(--semantic-dimension-space-gap-xx-small);
+}
+/* The dispatch settings sheet: its template list, the template being edited and its default. */
+.settingsHint {
+	color: var(--semantic-color-text-secondary);
+	display: block;
+	font: var(--semantic-typography-ui-secondary);
+	margin: 0;
+}
+
+.templateList {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+}
+
+.templateRow {
+	align-items: center;
+	background: transparent;
+	border-radius: var(--semantic-dimension-radius-medium);
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding-block: var(--semantic-dimension-space-padding-x-small);
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.templateRow:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.templateRow[data-template-selected] {
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.templateRow [data-template-remove] {
+	opacity: 0;
+	transition: opacity var(--semantic-transition-feedback);
+}
+
+.templateRow:hover [data-template-remove],
+.templateRow:focus-within [data-template-remove],
+.templateRow [data-template-remove]:focus-visible {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.templateRow [data-template-remove] {
+		opacity: 1;
+	}
+}
+
+.templatePick {
+	align-items: flex-start;
+	appearance: none;
+	background: transparent;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-xx-small);
+	min-inline-size: 0;
+	padding: 0;
+	text-align: start;
+}
+
+.templateName {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.templateMeta {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.defaultChip {
+	background: var(--semantic-color-background-fill-secondary-positive);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-positive);
+	flex: none;
+	font: var(--semantic-typography-ui-tertiary);
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+}
+
+.templateAdd {
+	display: flex;
+}
+
+/* The template editor and a task's Dispatch section open under a hairline, on the sheet's own surface. */
+.templateEditor,
+.dispatchBox {
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding-block-start: var(--semantic-dimension-space-padding-medium);
+}
+
+.dispatchBox {
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.dispatchHead {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-label);
+}
+
+.dispatchEmpty {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+	justify-content: space-between;
+}
+
+.dispatchHint {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+}
+
+.dispatchLoading {
+	align-items: center;
+	color: var(--semantic-color-text-secondary);
+	display: inline-flex;
+	font: var(--semantic-typography-ui-tertiary);
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* The template's summary sits on the left of the Dispatch button, so the section ends on one line. */
+.dispatchFoot {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.dispatchFoot .dispatchHint {
+	flex: 1 1 8rem;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dispatchFoot .formError {
+	flex: 1 1 6rem;
+}
+
+.dispatchInteractive {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.dispatchOptions {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.dispatchOption {
+	justify-content: flex-start;
+	text-align: start;
+	white-space: normal;
+}
+
+.dispatchReplyRow {
+	align-items: center;
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.dispatchReplyInput {
+	flex: 1 1 8rem;
+	min-inline-size: 0;
+}
+
+.templatePick:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 2px;
+}
+
+/* The dispatch section inside board settings, and the fields and actions it shares with the card's Rex tab. */
+.dispatchSettings {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
+.formMeta {
+	display: grid;
+	gap: var(--semantic-dimension-space-gap-medium);
+	grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+}
+
+.formActions {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.formError {
+	display: flex;
+	flex: 1 1 6rem;
+	min-inline-size: 0;
+}
+
+/* The tail of a blocked agent's terminal: a quiet read-only pane, never louder than the choices above it. */
+.dispatchScreen {
+	background: var(--semantic-color-background-fill-secondary);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-edge);
+	border-radius: var(--semantic-dimension-radius-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-code-secondary);
+	margin: 0;
+	max-block-size: 12rem;
+	overflow: auto;
+	padding: var(--semantic-dimension-space-padding-small) var(--semantic-dimension-space-padding-medium);
+	white-space: pre-wrap;
+}
+
+/* "Add a template" under the empty dispatch box: a quiet link that opens the dispatch settings sheet above the card. */
+.dispatchAddTemplate {
+	align-self: flex-start;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--semantic-color-text-link);
+	cursor: pointer;
+	font: var(--semantic-typography-ui-label);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.dispatchAddTemplate:hover {
+	text-decoration-thickness: 2px;
+}
+
+.dispatchAddTemplate:focus-visible {
+	border-radius: var(--semantic-dimension-radius-small);
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: 1px;
+}

@@ -6,8 +6,10 @@ import { type RexRunner, type RexSession, sameFolder } from "./rex.ts";
 
 /** What opening the agent's pane is asked for. */
 export interface RexDispatchInput {
-	/** The project folder the agent works in. */
+	/** The folder the agent works in (its worktree, or the project folder when it has none). */
 	readonly folder: string;
+	/** The project's folder: a session already working here (or in the worktree) takes the new pane. */
+	readonly project?: string | undefined;
 	readonly label: string;
 	readonly argv: readonly string[];
 	/** Sessions earlier dispatches opened: checked for one still alive before Rex's other sessions are looked at. */
@@ -47,10 +49,11 @@ export async function dispatchToRex(rex: RexRunner, input: RexDispatchInput): Pr
 		}
 	}
 
-	// Any other session with a pane working in the same folder: open a new tab in it, not a new session.
+	// Any other session with a pane working in the project (or in this card's worktree): open a new tab in it, not a
+	// new session. A card's worktree lies inside or beside the project folder, so both are looked for.
 	for (const session of sessions) {
 		if (remembered.includes(session.sessionId)) continue;
-		if (!(await sessionInFolder(rex, session, input.folder, budget))) continue;
+		if (!(await sessionInFolder(rex, session, input.folder, input.project, budget))) continue;
 		try {
 			const opened = await rex.openPane({
 				sessionId: session.sessionId,
@@ -68,11 +71,12 @@ export async function dispatchToRex(rex: RexRunner, input: RexDispatchInput): Pr
 	return { sessionId: created.sessionId, blockId: created.blockId, windowId: created.windowId, reused: false };
 }
 
-/** Whether any pane in `session` is currently working in `folder`. */
+/** Whether any pane in `session` is currently working in `folder` (or in `project`, the folder it belongs to). */
 async function sessionInFolder(
 	rex: RexRunner,
 	session: RexSession,
 	folder: string,
+	project: string | undefined,
 	budget: { left: number },
 ): Promise<boolean> {
 	let blocks: readonly { readonly blockId: string }[];
@@ -85,7 +89,9 @@ async function sessionInFolder(
 		if (budget.left <= 0) break;
 		budget.left -= 1;
 		const here = await rex.blockFolder(session.sessionId, block.blockId);
-		if (here !== undefined && sameFolder(here, folder)) return true;
+		if (here === undefined) continue;
+		if (sameFolder(here, folder)) return true;
+		if (project !== undefined && project !== "" && sameFolder(here, project)) return true;
 	}
 	return false;
 }

@@ -1,16 +1,8 @@
-// The words a status goes by: the message key each one has (`messages.ts`). Pure data: the page reads it.
+// The words a status and a dispatch phase go by: the message key each one has (`messages.ts`). Pure data: the page
+// reads it.
 
 import type { AdrStatus } from "./adr-domain.ts";
-import type { BlockedKind, DispatchPhase, TaskStatus } from "./domain.ts";
-
-/** Each status's message key. */
-export const STATUS_LABEL = {
-	todo: "statusTodo",
-	in_progress: "statusInProgress",
-	pending: "statusPending",
-	in_review: "statusInReview",
-	done: "statusDone",
-} as const satisfies Record<TaskStatus, string>;
+import type { BlockedKind, DispatchPhase } from "./domain.ts";
 
 /** Each blocked kind's message key. */
 export const BLOCKED_LABEL = {

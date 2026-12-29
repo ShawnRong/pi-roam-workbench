@@ -17,17 +17,17 @@ import { PageView, useMessageText, usePageView, useRegistry } from "@earendil-wo
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { AdrPaneView } from "../adr-pane.tsx";
-import { type Adr, AdrKind, AdrView, Projects, TaskKind } from "../contract.ts";
+import { type Adr, AdrKind, AdrView, BoardKind, Projects } from "../contract.ts";
 import workbenchWeb from "../web.tsx";
 import { transcriptStandIn } from "./session-parts.ts";
 
 const pi = ids.workspace("pi");
 const project = ids.workspace("p1");
 const session = ids.session("s1");
-const board = ids.thing("board", TaskKind);
+const board = ids.thing("board", BoardKind);
 const adrLog = ids.thing("adr-log", AdrKind);
 
-const taskThing: StandInThing = { thing: board, kind: TaskKind.name, name: "Task", ticks: ["read", "write"] };
+const boardThing: StandInThing = { thing: board, kind: BoardKind.name, name: "Board", ticks: ["read", "write"] };
 const adrThing: StandInThing = { thing: adrLog, kind: AdrKind.name, name: "ADR", ticks: ["read", "write"] };
 
 let page: PageStandIns | undefined;
@@ -135,13 +135,13 @@ async function opened(
 						workspace: project,
 						kind: Project.name,
 						name: "Pi Workbench",
-						makes: [TaskKind.name, AdrKind.name],
-						things: [taskThing, { ...adrThing, ticks }],
+						makes: [BoardKind.name, AdrKind.name],
+						things: [boardThing, { ...adrThing, ticks }],
 						children: [{ workspace: session, kind: SessionWorkspace.name, name: "S1" }],
 					},
 				],
 			},
-			kinds: [TaskKind, AdrKind],
+			kinds: [BoardKind, AdrKind],
 			workspaceKinds: [Project, SessionWorkspace],
 			selections: [{ selection: Projects, workspace: pi, rows: [project] }],
 			serve,

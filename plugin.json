@@ -1,7 +1,8 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "workbench",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"title": "Workbench",
-	"description": "My development workflow workbench: a Task board in every project, its row at the top of the project in the rail."
+	"icon": "view_column_2",
+	"description": "Run a project from its Kanban board, people and agents together: started cards are dispatched to agent CLIs in Rex panes, each in a git worktree of its own, and landing merges. Plus an ADR log."
 }
