@@ -70,6 +70,10 @@ export function DispatchBox({ held, card }: { readonly held: BoardHeld; readonly
 		if (write === undefined) return;
 		await action.run((ctx) => write.stop({ card: card.id }, ctx));
 	};
+	const focus = async () => {
+		if (write === undefined) return;
+		await action.run((ctx) => write.focusDispatch({ card: card.id }, ctx));
+	};
 	return (
 		<>
 			<div className={styles.dispatchBox} data-dispatch="">
@@ -158,6 +162,16 @@ export function DispatchBox({ held, card }: { readonly held: BoardHeld; readonly
 									<ErrorLine text={action.error} />
 								</div>
 							)}
+							{current !== null && write !== undefined ? (
+								<Button
+									data-dispatch-focus=""
+									disabled={busy}
+									hierarchy="tertiary"
+									onClick={() => void focus()}
+								>
+									{t("openInRex")}
+								</Button>
+							) : null}
 							{live && write !== undefined ? (
 								<Button
 									data-dispatch-cancel=""
@@ -225,6 +239,7 @@ function DispatchInteractive({
 	const read = held.can.read;
 	const captureOverlap = capture.overlap;
 	const [screen, setScreen] = useState<string | undefined>(undefined);
+	const [updatedAt, setUpdatedAt] = useState<string | undefined>(undefined);
 	const [draft, setDraft] = useState("");
 	const seq = useRef(0);
 
@@ -233,7 +248,10 @@ function DispatchInteractive({
 		const token = ++seq.current;
 		const result = await captureOverlap((ctx) => read.captureDispatch({ card }, ctx));
 		if (token !== seq.current) return;
-		if (result.kind === "done") setScreen(result.value.screen);
+		if (result.kind === "done") {
+			setScreen(result.value.screen);
+			setUpdatedAt(result.value.updatedAt);
+		}
 	}, [captureOverlap, card, read]);
 
 	const refreshRef = useRef(refresh);
@@ -250,10 +268,20 @@ function DispatchInteractive({
 	const parsed = useMemo(() => parseDispatchPrompt(screen ?? ""), [screen]);
 	const sending = reply.pending;
 
-	const sendKey = async (key: DispatchKey) => {
+	const sendKey = async (key: DispatchKey, verify = false) => {
 		if (write === undefined) return;
-		const result = await reply.run((ctx) => write.replyDispatch({ card, key }, ctx));
-		if (result.kind === "done") void refresh();
+		const result = await reply.run((ctx) =>
+			write.replyDispatch(
+				{
+					card,
+					key,
+					...(verify && screen !== undefined ? { expectedScreen: screen } : {}),
+					...(verify && updatedAt !== undefined ? { expectedUpdatedAt: updatedAt } : {}),
+				},
+				ctx,
+			),
+		);
+		if (result.kind === "done" || verify) void refresh();
 	};
 
 	const sendText = async () => {
@@ -275,10 +303,11 @@ function DispatchInteractive({
 						<Button
 							className={styles.dispatchOption}
 							data-dispatch-option={option.key}
-							disabled={sending}
+							disabled={sending || option.own === true}
 							hierarchy={option.selected ? "primary" : "secondary"}
 							key={option.key}
-							onClick={() => void sendKey(option.key)}
+							onClick={() => void sendKey(option.key, true)}
+							title={option.own === true ? t("dispatchPromptComplex") : undefined}
 						>
 							{`${option.key}. ${option.label}`}
 						</Button>
@@ -290,9 +319,16 @@ function DispatchInteractive({
 					{t("dispatchLoadingScreen")}
 				</span>
 			) : (
-				<pre className={styles.dispatchScreen} data-dispatch-screen="" data-selectable="">
-					{screen === undefined || screen.trim() === "" ? t("dispatchScreenEmpty") : parsed.tail}
-				</pre>
+				<>
+					{parsed.truncated || parsed.multiSelect ? (
+						<span className={styles.dispatchHint} data-dispatch-complex="">
+							{t("dispatchPromptComplex")}
+						</span>
+					) : null}
+					<pre className={styles.dispatchScreen} data-dispatch-screen="" data-selectable="">
+						{screen === undefined || screen.trim() === "" ? t("dispatchScreenEmpty") : parsed.tail}
+					</pre>
+				</>
 			)}
 			<div className={styles.dispatchReplyRow} data-dispatch-reply-bar="">
 				<Input

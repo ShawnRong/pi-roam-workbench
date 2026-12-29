@@ -62,6 +62,18 @@ export function useInboxCount(): number {
 	return count;
 }
 
+/** Every card offered for review across all boards the reader may see. */
+export function waitingReviewsOf(all: Boards): { readonly board: Found; readonly card: Card }[] {
+	return all.boards.flatMap((board) =>
+		board.held.data.cards
+			.filter(
+				(card) =>
+					!card.archived && card.stage === "review" && card.job === null && card.problem === null && !isDone(card),
+			)
+			.map((card) => ({ board, card })),
+	);
+}
+
 export function InboxScreen({
 	all,
 	request,
@@ -113,20 +125,7 @@ export function InboxScreen({
 	const now = useNow();
 	const [review, setReview] = useState<string | undefined>(undefined);
 	/** The cards waiting for review, across every board the reader may see. */
-	const waiting = closed
-		? []
-		: all.boards.flatMap((board) =>
-				board.held.data.cards
-					.filter(
-						(card) =>
-							!card.archived &&
-							card.stage === "review" &&
-							card.job === null &&
-							card.problem === null &&
-							!isDone(card),
-					)
-					.map((card) => ({ board, card })),
-			);
+	const waiting = closed ? [] : waitingReviewsOf(all);
 	const offered = waiting.find((each) => keyOf(each.board, each.card) === review);
 	const shown = review !== undefined && offered !== undefined;
 	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;

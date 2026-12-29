@@ -95,6 +95,16 @@ else if (args[0] === "block" && args[1] === "ls") {
   } else if (args.includes("input_mode")) {
     fail("input_mode");
     out("input_mode.json");
+  } else if (args.includes("format")) {
+    fail("format");
+    if (existsSync(join(dir, "format.json"))) out("format.json");
+    else {
+      process.stderr.write("method_not_found");
+      process.exit(1);
+    }
+  } else if (args.includes("input")) {
+    fail("input");
+    process.stdout.write('{"ok":true}');
   } else {
     fail("pwd");
     out("pwd.json");
@@ -343,22 +353,50 @@ it("starts a card in its worktree, dispatches the template's agent CLI and promp
 	assert.equal(blocked.dispatch?.message, "approve Write: b");
 	assert.equal(blocked.run, "idle");
 
-	// The pane's screen is captured; a person answers from the sheet (a key) and types a reply.
+	// The pane's screen is captured; a person answers from the sheet (a key) and types a reply (Rex 1.1 `input`).
 	await rex.answer("capture.txt", "Do you want to proceed?\n❯ 1. Yes\n  2. No\n");
 	const screen = await as(owner, async (ctx) => (await held(ctx)).read.captureDispatch({ card: id }, ctx));
 	assert.match(screen.screen, /Do you want to proceed\?/);
-	await as(owner, async (ctx) => (await held(ctx)).write.replyDispatch({ card: id, key: "1" }, ctx));
+	// TOCTOU protection: a choice sent against a stale screen is refused before reaching the pane.
+	await rex.answer(
+		"status.json",
+		JSON.stringify({
+			records: [
+				{ state: "blocked", kind: "permission", msg: "approve Write: b", updated_at: "2026-01-01T00:00:01Z" },
+			],
+		}),
+	);
+	await assert.rejects(
+		() =>
+			as(owner, async (ctx) =>
+				(await held(ctx)).write.replyDispatch({ card: id, key: "1", expectedScreen: "Some older prompt" }, ctx),
+			),
+		/screen changed/i,
+	);
+	// Matching screen passes TOCTOU verification and sends via Rex 1.1 `com.superlogical.terminal.input`.
+	await as(owner, async (ctx) =>
+		(await held(ctx)).write.replyDispatch({ card: id, key: "1", expectedScreen: screen.screen }, ctx),
+	);
 	await as(owner, async (ctx) => (await held(ctx)).write.replyDispatch({ card: id, text: "yes", key: "enter" }, ctx));
+	await as(owner, async (ctx) => (await held(ctx)).write.focusDispatch({ card: id }, ctx));
 	const sends = await eventually("the reply in the pane", async () => {
 		const calls = await rex.calls();
-		return calls.some((args) => args[0] === "send-key") ? calls : undefined;
+		return calls.some((args) => args[0] === "block" && args[1] === "call" && args.includes("input"))
+			? calls
+			: undefined;
 	});
 	assert.ok(
-		sends.some((args) => args[0] === "send-key" && args.includes("1")),
+		sends.some((args) => args.includes("input") && args.some((arg) => arg.includes('"key":"1"'))),
 		JSON.stringify(sends),
 	);
 	assert.ok(
-		sends.some((args) => args[0] === "send" && args.includes("yes")),
+		sends.some((args) => args.includes("input") && args.some((arg) => arg.includes('"paste":"yes"'))),
+		JSON.stringify(sends),
+	);
+	assert.ok(
+		sends.some(
+			(args) => args[0] === "do" && args[1] === "-e" && args.some((arg) => arg.includes("session.focus_block")),
+		),
 		JSON.stringify(sends),
 	);
 
@@ -369,18 +407,24 @@ it("starts a card in its worktree, dispatches the template's agent CLI and promp
 	assert.equal(review.run, "idle");
 	assert.equal(review.dispatch?.phase, "done");
 
-	// The agent committed its work in the worktree; a person asks for a change first, which reaches the pane.
+	// The agent committed its work in the worktree; a person asks for a change first, which reaches the pane via paste.
 	sh("echo two > b && git add b && git commit -qm work", review.worktree);
 	await as(owner, async (ctx) =>
 		(await held(ctx)).write.requestChanges({ card: id, text: "Also make b three." }, ctx),
 	);
 	const sent = await eventually("the change request in the pane", async () => {
 		const calls = await rex.calls();
-		return calls.some((args) => args[0] === "send" && args.some((arg) => arg.includes("Also make b three.")))
+		return calls.some((args) => args.includes("input") && args.some((arg) => arg.includes("Also make b three.")))
 			? calls
 			: undefined;
 	});
-	assert.ok(sent.some((args) => args[0] === "send-key" && args.includes("enter")));
+	assert.ok(
+		sent.some(
+			(args) =>
+				args.includes("input") &&
+				args.some((arg) => arg.includes("Also make b three.") && arg.includes('"key":"enter"')),
+		),
+	);
 	await waitCard(id, (card) => card.stage === "working", "the agent back at work");
 	await rex.event(statusLine("session:new", "block:new", { state: "working", updated_at: "2026-01-01T00:00:03Z" }));
 	await waitCard(id, (card) => card.run === "busy", "the agent working again");

@@ -1,3 +1,57 @@
+## [0.6.0]
+
+### Added
+
+- Rex Server 1.1 (Public Preview) dispatch: replies are sent atomically as bracketed paste and key presses through
+  `com.superlogical.terminal.input`, and the pane's active viewport is captured with `format`, both falling back to
+  Rex 1.0's `capture --trim` and `send`/`send-key`; the CLI lookup also finds Rex 1.1 Preview's server binary.
+- **Open in Rex**: the card's dispatch box focuses the running block and switches the connected Rex app to its tab
+  (`focusDispatch`; Rex 1.1 with Remote Control).
+- Safe answers to numbered prompts: `captureDispatch` also returns the prompt's `updatedAt`, and choosing an option
+  re-checks that the block is still `blocked` with the same timestamp and screen before sending the digit (refusing
+  a prompt that changed); truncated or multi-select prompts, and options that open free text ("Type something",
+  "Other", "Chat about…"), are not offered as one-tap answers.
+- Optional Rex 1.1 companion bridge (`rex-plugin/workbench.lua`, a `workbench.bridge` block): agent CLIs report back
+  with `rex block call` — `progress`, `ready` (summary and screenshots), `finish`, `block` and `attach` — and the
+  block draws a live Kanban view of the board (`h`/`j`/`k`/`l`, `enter` jumps to the worker pane, `a` approves and
+  lands). Workbench finds an open bridge block, tells every dispatch how to call it, syncs cards into it and applies
+  the reports it drains; files an agent names are copied onto the card from its worktree.
+- Local transcript reading for finished turns (`agent-transcript.ts`): Claude Code (`away_summary` or the last
+  assistant message, matched by PID) and Pi sessions (matched by cwd and timestamp) fill an empty review summary and
+  keep a card **asking** when the agent ended on a natural-language question instead of finishing.
+- Background subagent records (non-root status records in `working`) are folded into the card's live progress line.
+- Dispatch and change-request prompts now carry summaries of completed prerequisite cards (`blockedBy`), and
+  attachments are materialized under `.pi-roam/attachments/<number>/` (gitignored) so the agent CLI can read them;
+  undelivered backlog comments are included in the first dispatch.
+- Touch and phone UX: a coarse-pointer pass widens tap targets, keeps Enter as a new line and leaves fields
+  unfocused; the board scrolls as one sheet with sticky column tabs, opens the column that needs someone (or holds
+  work), marks columns needing someone with a dot, and swipes between columns while remembering the shown column.
+  The changes list folds on a phone ("Tap a line to comment") and long lines wrap; on devices without hover, tapping
+  a line comments on it. To do and the board keep their scroll position.
+- Sidebar's **Inbox** badge now counts the boards' cards waiting for review alongside Pi's requests.
+- Tests for the bridge and transcript readers, and board tests for Rex 1.1 capture, `input`, TOCTOU refusal and
+  `focusDispatch`.
+
+### Changed
+
+- Evolved the `workbench.cards` Durable table from v1 (`CardV1`, without `dispatch.pane`) to v2 (`Card`, with optional
+  `dispatch.pane`) via `evolveTable`, migrating existing v1 card rows on read instead of editing v1 in place;
+  `CardV1` and `DispatchV1Schema` freeze the old shapes.
+- Board methods: `captureDispatch` answers `updatedAt`; `replyDispatch` takes `expectedScreen`/`expectedUpdatedAt`;
+  `focusDispatch` is new. Status records keep `id`, `title`, `app`/`effective_app` and `owner.pid`, and block
+  listings keep `creator_name`.
+- Change requests and replies to a running pane are delivered in one paste plus Enter; attachment words name the
+  materialized local path instead of the file id.
+- Orchestrator runs are told the blocked kind and message of an asking card and can answer it with
+  `workbench__board__answer` (the tool name constant is no longer a placeholder).
+- The stale **Archive sessions after landing** toggle left board settings, and `package.json` ships `rex-plugin/`.
+
+### Fixed
+
+- A link on a card tile now follows the link instead of opening the card as well.
+- Files an agent asks the bridge to attach are taken only from inside the card's own worktree and under `FILE_MAX`;
+  `input` falls back to `send`/`send-key` only when the method is missing, so text is never delivered twice.
+
 ## [0.5.0]
 
 ### Added

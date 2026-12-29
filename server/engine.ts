@@ -6,6 +6,8 @@
 // restart it goes on from there; each job looks at what exists before it makes or removes anything. One job runs per
 // card at a time, and one landing per repository.
 
+import { readFile, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
 	type Context,
 	type Ctx,
@@ -17,22 +19,56 @@ import {
 	type PiRoamPrincipal,
 	reportError,
 	until,
+	uuidv7,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { InputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import { ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
-import { agentCommand, buildDispatchPrompt, type PromptNote } from "../agents.ts";
-import type { BoardId, Card, CardId, Dispatch, DispatchPane, DispatchTemplate, Entry, Job } from "../contract.ts";
+import { readAgentTranscript } from "../agent-transcript.ts";
+import {
+	agentCommand,
+	buildDispatchPrompt,
+	type PromptAttachment,
+	type PromptBefore,
+	type PromptNote,
+} from "../agents.ts";
+import { BRIDGE_BLOCK_TYPE, type BridgeReport, parseBridgeDrain } from "../bridge.ts";
+import {
+	type BoardId,
+	type Card,
+	type CardFile,
+	type CardId,
+	type Dispatch,
+	type DispatchPane,
+	type DispatchTemplate,
+	type Entry,
+	FILE_MAX,
+	type FileId,
+	type Job,
+} from "../contract.ts";
 import { dispatchToRex } from "../dispatch.ts";
-import type { Folded } from "../dispatch-watch.ts";
+import type { BlockMeta, Folded } from "../dispatch-watch.ts";
 import { agentCliLabel, DISPATCH_MESSAGE_MAX, isLivePhase } from "../domain.ts";
 import { issueFileOf, type MirrorCard, materializeIssues } from "../issues.ts";
 import { messages } from "../messages.ts";
 import { CardAgent } from "../own.ts";
 import { workbenchPlugin } from "../plugin.ts";
 import type { RexPaneInfo, RexRunner } from "../rex.ts";
-import { BOARD, entry, event, isAbandoned, moved, problem, queueOf, takesPlace, unblocked } from "../shared/cards.ts";
+import {
+	BOARD,
+	entry,
+	event,
+	hasCycle,
+	isAbandoned,
+	isDone,
+	markOf,
+	moved,
+	problem,
+	queueOf,
+	takesPlace,
+	unblocked,
+} from "../shared/cards.ts";
 import { newsOf, runNews } from "../shared/orchestrator.ts";
 import { handedBack } from "../shared/prompt.ts";
 import { DispatchWatch, type WatchedRun } from "../watch.ts";
@@ -84,8 +120,8 @@ type AsServer = <T>(fn: (root: Root) => Promise<T>, ctx: Context) => Promise<T>;
 /** A board's repository and a card's place in it, ready to use. */
 type Ground = { readonly run: Run; readonly repo: Repo; readonly place: Place };
 
-/** What the Rex listener tells the engine: which block moved, what it says now, and optional pane details. */
-export type PhaseChange = (row: WatchedRun, folded: Folded, pane?: RexPaneInfo) => void;
+/** What the Rex listener tells the engine: which block moved, what it says now, optional pane details, and process meta. */
+export type PhaseChange = (row: WatchedRun, folded: Folded, pane?: RexPaneInfo, meta?: BlockMeta) => void;
 
 export function serveEngine(
 	host: FacetHost<PiRoamPrincipal>,
@@ -109,7 +145,7 @@ export function serveEngine(
 			(card) => changes.value.rows.some((row) => row.card === card),
 			rex,
 		);
-		onSink((row, folded, pane) => engine.dispatchChanged(row, folded, pane));
+		onSink((row, folded, pane, meta) => engine.dispatchChanged(row, folded, pane, meta));
 		self.onLive(async (life) => {
 			engine.run(life);
 			const follow = async <T>(
@@ -179,6 +215,12 @@ class Engine {
 	readonly #reacting = new Set<string>();
 	/** Queued cards told to start whose rows don't show it yet: they count, so no place is given twice. */
 	readonly #starting = new Set<string>();
+	/** Discovered Rex 1.1 `workbench.bridge` blocks per board (`{ sessionId, blockId, seq, synced }`). */
+	readonly #bridges = new Map<
+		BoardId,
+		{ readonly sessionId: string; readonly blockId: string; seq: number; synced: string }
+	>();
+	#bridgeScanAt = 0;
 	#life: Context | undefined;
 
 	constructor(
@@ -524,27 +566,43 @@ class Engine {
 			);
 		}
 		const template = this.#templateOf(board, card.inner.template);
-		const entries = (await store.entries(at, root)).filter((each) => each.delivery === "pending");
-		const filesByEntry = new Map<string, { readonly id: string; readonly name: string; readonly mime: string }[]>();
-		if (entries.length > 0) {
-			for (const file of await store.files(at, root)) {
-				if (file.entry === "") continue;
-				let list = filesByEntry.get(file.entry);
-				if (list === undefined) {
-					list = [];
-					filesByEntry.set(file.entry, list);
-				}
-				list.push(file);
-			}
+		const allEntries = await store.entries(at, root);
+		// Include every undelivered comment (backlog comments have `delivery: "none"` until first start) and any
+		// pending system/review entries (description edits, landing hand-backs, change requests).
+		const entries = allEntries.filter(
+			(each) => each.delivery === "pending" || (each.kind !== "event" && each.delivery !== "sent"),
+		);
+		const cardFiles = await store.files(at, root);
+		const materialized = await this.#materializeAttachments(folder!, card.body.number, cardFiles);
+		const byEntry = new Map<string, PromptAttachment[]>();
+		for (const item of materialized) {
+			const list = byEntry.get(item.entry) ?? [];
+			list.push({ name: item.name, path: item.path, mime: item.mime });
+			byEntry.set(item.entry, list);
 		}
 		const notes: PromptNote[] = entries.map((each) => ({
 			from: authorWords(each.author),
-			text: withAttachments(each.text, filesByEntry.get(each.id) ?? []),
+			text: withAttachments(each.text, byEntry.get(each.id) ?? []),
 		}));
+		const cardAttachments = byEntry.get("") ?? [];
+		const byId = new Map(all.map((each) => [each.card, each.body]));
+		const doneBefore: PromptBefore[] = card.body.blockedBy
+			.map((id) => byId.get(id))
+			.filter((other): other is Card => other !== undefined && isDone(other))
+			.map((other) => ({ number: other.number, title: other.title, summary: other.summary }));
+		const remembered = all.flatMap((each) => (each.body.dispatch === null ? [] : [each.body.dispatch.sessionId]));
+		const uniqueRemembered = [...new Set(remembered)];
+		const bridge = await this.#findBridgeForBoard(at.board, uniqueRemembered);
 		const prompt = buildDispatchPrompt({
 			task: { number: card.body.number, title: card.body.title, description: card.inner.description },
 			template: { skills: template.skills, prompt: template.prompt },
 			notes,
+			before: doneBefore,
+			attachments: cardAttachments,
+			bridge:
+				bridge === undefined
+					? undefined
+					: { sessionId: bridge.sessionId, blockId: bridge.blockId, card: card.body.id },
 			issueFile: canWrite ? issueFileOf({ number: card.body.number, title: card.body.title }) : undefined,
 			worktree,
 		});
@@ -552,7 +610,6 @@ class Engine {
 		if (command === undefined) {
 			throw new GitProblem(`Unknown agent CLI: ${template.agent}`);
 		}
-		const remembered = all.flatMap((each) => (each.body.dispatch === null ? [] : [each.body.dispatch.sessionId]));
 		let opened: { sessionId: string; blockId: string; windowId: string };
 		try {
 			opened = await dispatchToRex(this.#rex, {
@@ -560,7 +617,7 @@ class Engine {
 				project: board.location?.folder,
 				label: `#${card.body.number} ${card.body.title}`.slice(0, 120),
 				argv: [command.command, ...command.args],
-				remembered: [...new Set(remembered)],
+				remembered: uniqueRemembered,
 			});
 		} catch (error) {
 			const detail = wordsOf(error);
@@ -861,13 +918,16 @@ class Engine {
 		}
 	}
 
-	/** Follows the cards: counts changes, tells runs the news, sweeps loose uploads. */
+	/** Follows the cards: counts changes, tells runs the news, syncs Rex 1.1 bridge blocks, sweeps loose uploads. */
 	async look(): Promise<never> {
 		let swept = 0;
 		for (;;) {
 			try {
 				this.#count();
 				if (this.#runs.length > 0) await this.#asServer((root) => this.#tellRuns(root), this.#live());
+				if (this.#bridges.size > 0 || Date.now() - this.#bridgeScanAt > 10_000) {
+					await this.#asServer((root) => this.#pollBridges(root), this.#live());
+				}
 				if (Date.now() - swept > 60 * 60 * 1000) {
 					swept = Date.now();
 					await this.#asServer(async (root) => {
@@ -886,18 +946,48 @@ class Engine {
 	// ------------------------------------------------------------ what Rex reports
 
 	/** What Rex reported of a block (see `dispatch-watch.ts`): the card's dispatch and state follow it. */
-	dispatchChanged(row: WatchedRun, folded: Folded, pane?: RexPaneInfo): void {
+	dispatchChanged(row: WatchedRun, folded: Folded, pane?: RexPaneInfo, meta?: BlockMeta): void {
 		if (!this.#ok) return;
-		void this.#asServer((root) => this.#applyPhase(row, folded, pane, root), this.#live()).catch((error: unknown) =>
-			this.#report(`dispatch of card ${row.card}`, error),
+		void this.#asServer((root) => this.#applyPhase(row, folded, pane, meta, root), this.#live()).catch(
+			(error: unknown) => this.#report(`dispatch of card ${row.card}`, error),
 		);
 	}
 
-	async #applyPhase(row: WatchedRun, folded: Folded, pane: RexPaneInfo | undefined, root: Root): Promise<void> {
+	async #applyPhase(
+		row: WatchedRun,
+		folded: Folded,
+		pane: RexPaneInfo | undefined,
+		meta: BlockMeta | undefined,
+		root: Root,
+	): Promise<void> {
 		const store = await root.get(BoardStore, {});
-		const board = await store.board({ board: row.board }, root);
-		if (board === null) return;
+		const [board, beforeRow] = await Promise.all([
+			store.board({ board: row.board }, root),
+			store.card({ board: row.board, card: row.card }, root),
+		]);
+		if (board === null || beforeRow === null) return;
 		const at: At = { board: row.board, card: row.card };
+		// When an external CLI finishes a turn (`done`), best-effort read its local transcript (Claude Code / Pi) to
+		// recover a recap summary and detect if the agent actually ended on a natural-language question for a person.
+		let effectiveFolded: Folded = folded;
+		let transcriptSummary: string | undefined;
+		if (folded.phase === "done" && beforeRow.body.dispatch?.blockId === row.blockId) {
+			const transcript = await readAgentTranscript({
+				agent: meta?.app ?? beforeRow.body.dispatch.agent,
+				pid: meta?.ownerPid,
+				cwd: beforeRow.body.worktree || board.location?.folder,
+				updatedAt: meta?.updatedAt,
+			});
+			if (transcript?.question !== undefined && beforeRow.body.stage === "working") {
+				effectiveFolded = {
+					phase: "blocked",
+					blockedKind: "question",
+					message: transcript.question,
+				};
+			} else if (transcript?.summary !== undefined && beforeRow.body.summary === "") {
+				transcriptSummary = transcript.summary;
+			}
+		}
 		await changeCard(
 			store,
 			at,
@@ -905,10 +995,12 @@ class Engine {
 				const d = cur.body.dispatch;
 				if (d === null || d.blockId !== row.blockId) return undefined;
 				const t = epochNow();
-				const ended = folded.phase === "done" || folded.phase === "error";
+				const ended = effectiveFolded.phase === "done" || effectiveFolded.phase === "error";
 				// Pane details are only shown while blocked or stalled; a later phase drops them (or the old ones when the
 				// fresh read failed, so a blocked prompt keeps what was last read).
-				const wantsPane = folded.phase === "blocked" || (folded.phase === "error" && folded.stalled === true);
+				const wantsPane =
+					effectiveFolded.phase === "blocked" ||
+					(effectiveFolded.phase === "error" && effectiveFolded.stalled === true);
 				const nextPane: DispatchPane | undefined =
 					pane !== undefined
 						? {
@@ -926,18 +1018,22 @@ class Engine {
 					sessionId: d.sessionId,
 					blockId: d.blockId,
 					windowId: d.windowId,
-					phase: folded.phase,
-					...(folded.blockedKind === undefined ? {} : { blockedKind: folded.blockedKind }),
-					message: folded.message.slice(0, DISPATCH_MESSAGE_MAX),
+					phase: effectiveFolded.phase,
+					...(effectiveFolded.blockedKind === undefined ? {} : { blockedKind: effectiveFolded.blockedKind }),
+					message: effectiveFolded.message.slice(0, DISPATCH_MESSAGE_MAX),
 					dispatchedAt: d.dispatchedAt,
 					lastEventAt: t,
 					finishedAt: ended ? (d.finishedAt > 0 ? d.finishedAt : t) : 0,
-					...(folded.exitCode === undefined ? {} : { exitCode: folded.exitCode }),
+					...(effectiveFolded.exitCode === undefined ? {} : { exitCode: effectiveFolded.exitCode }),
 					...(nextPane === undefined ? {} : { pane: nextPane }),
 				};
 				const old = cur.body.problem;
 				const clear = old !== null && (old.kind === "agent" || old.kind === "stalled" || old.kind === "stopped");
-				switch (folded.phase) {
+				const bgProgress =
+					effectiveFolded.background !== undefined && effectiveFolded.background.length > 0
+						? effectiveFolded.background.join(" · ").slice(0, 500)
+						: undefined;
+				switch (effectiveFolded.phase) {
 					case "starting":
 					case "working": {
 						// An agent going on with a card in review takes it up again.
@@ -950,6 +1046,7 @@ class Engine {
 								dispatch,
 								run: "busy",
 								asking: false,
+								...(bgProgress === undefined ? {} : { progress: bgProgress }),
 								...reopened,
 								...(clear ? { problem: null } : {}),
 							},
@@ -958,7 +1055,17 @@ class Engine {
 					case "blocked":
 						return { body: { dispatch, run: "idle", asking: true, ...(clear ? { problem: null } : {}) } };
 					case "done":
-						return { body: { dispatch, run: "idle", asking: false, ...(clear ? { problem: null } : {}) } };
+						return {
+							body: {
+								dispatch,
+								run: "idle",
+								asking: false,
+								...(transcriptSummary !== undefined && cur.body.summary === ""
+									? { summary: transcriptSummary }
+									: {}),
+								...(clear ? { problem: null } : {}),
+							},
+						};
 					case "error":
 						return {
 							body: {
@@ -966,8 +1073,10 @@ class Engine {
 								run: "failed",
 								asking: false,
 								problem: problem(
-									folded.stalled === true ? "stalled" : "agent",
-									folded.message === "" ? "The agent stopped with an error." : folded.message,
+									effectiveFolded.stalled === true ? "stalled" : "agent",
+									effectiveFolded.message === ""
+										? "The agent stopped with an error."
+										: effectiveFolded.message,
 								),
 							},
 						};
@@ -975,7 +1084,7 @@ class Engine {
 			},
 			root,
 		);
-		if (folded.phase === "done") await this.#offerReview(at, row.blockId, root);
+		if (effectiveFolded.phase === "done") await this.#offerReview(at, row.blockId, root);
 	}
 
 	/** A dispatch finished its turn: the card is offered for review (moved to the board's Review column). */
@@ -1038,10 +1147,19 @@ class Engine {
 			const dispatch = body.dispatch;
 			if (watched !== null && dispatch !== null && dispatch.blockId === watched.blockId) {
 				const files = (await store.files(at, root)).filter((file) => file.entry === next.id);
-				const text = wordsToAgent(next, files);
+				const board = await store.board({ board: at.board }, root);
+				const targetFolder = body.worktree || board?.location?.folder || "";
+				const attached =
+					targetFolder === "" || files.length === 0
+						? files.map((file) => ({ name: file.name, path: `attachment ${file.id}`, mime: file.mime }))
+						: (await this.#materializeAttachments(targetFolder, body.number, files)).map((item) => ({
+								name: item.name,
+								path: item.path,
+								mime: item.mime,
+							}));
+				const text = wordsToAgent(next, attached);
 				try {
-					await this.#rex.sendText(dispatch.sessionId, dispatch.blockId, text);
-					await this.#rex.sendKey(dispatch.sessionId, dispatch.blockId, "enter");
+					await this.#rex.sendInput(dispatch.sessionId, dispatch.blockId, { paste: text, key: "enter" });
 				} catch (error) {
 					this.#report(`delivering to card ${at.card}`, error);
 					return;
@@ -1070,6 +1188,254 @@ class Engine {
 			return;
 		}
 	}
+
+	// ------------------------------------------------------------ attachments & Rex 1.1 bridge
+
+	/** Copies card/comment files into `<folder>/.pi-roam/attachments/<number>/` (already gitignored) for the CLI. */
+	async #materializeAttachments(
+		folder: string,
+		cardNumber: number,
+		files: readonly CardFile[],
+	): Promise<{ readonly entry: string; readonly name: string; readonly path: string; readonly mime: string }[]> {
+		const out: { readonly entry: string; readonly name: string; readonly path: string; readonly mime: string }[] = [];
+		const box = this.#box();
+		for (const file of files) {
+			const safe = safeFileName(file.name, file.id);
+			const rel = `.pi-roam/attachments/${cardNumber}/${safe}`;
+			const dest = join(folder, rel);
+			try {
+				if (await box.copyTo(file.id, dest)) {
+					out.push({ entry: file.entry, name: file.name, path: rel, mime: file.mime });
+				}
+			} catch {
+				// Best-effort: an unreadable folder or missing blob never blocks dispatch.
+			}
+		}
+		return out;
+	}
+
+	/** Finds a live Rex 1.1 `workbench.bridge` block in one of `sessions` (cached per board). */
+	async #findBridgeForBoard(
+		boardId: BoardId,
+		sessions: readonly string[],
+	): Promise<{ readonly sessionId: string; readonly blockId: string } | undefined> {
+		const cached = this.#bridges.get(boardId);
+		if (cached !== undefined) return { sessionId: cached.sessionId, blockId: cached.blockId };
+		for (const sessionId of sessions) {
+			try {
+				const blocks = await this.#rex.listBlocks(sessionId);
+				const found = blocks.find((b) => b.creatorName === BRIDGE_BLOCK_TYPE);
+				if (found !== undefined) {
+					this.#bridges.set(boardId, { sessionId, blockId: found.blockId, seq: 0, synced: "" });
+					return { sessionId, blockId: found.blockId };
+				}
+			} catch {
+				// Ignore unreachable session.
+			}
+		}
+		return undefined;
+	}
+
+	/** Discovers Rex 1.1 `workbench.bridge` blocks, syncs board cards into them, and applies queued agent/human reports. */
+	async #pollBridges(root: Root): Promise<void> {
+		const now = Date.now();
+		if (now - this.#bridgeScanAt > 10_000) {
+			this.#bridgeScanAt = now;
+			const byBoard = new Map<BoardId, Set<string>>();
+			for (const row of this.#cards) {
+				if (row.body.dispatch === null) continue;
+				const set = byBoard.get(row.board) ?? new Set<string>();
+				set.add(row.body.dispatch.sessionId);
+				byBoard.set(row.board, set);
+			}
+			for (const [boardId, sessions] of byBoard) {
+				if (!this.#bridges.has(boardId)) await this.#findBridgeForBoard(boardId, [...sessions]);
+			}
+		}
+		if (this.#bridges.size === 0) return;
+		const store = await root.get(BoardStore, {});
+		for (const [boardId, bridge] of [...this.#bridges]) {
+			const board = this.#boards.get(boardId);
+			if (board === undefined) {
+				this.#bridges.delete(boardId);
+				continue;
+			}
+			const boardCards = this.#cards.filter((row) => row.board === boardId && !row.body.archived);
+			const byId = new Map(boardCards.map((row) => [row.card, row.body]));
+			const payload = boardCards.map((row) => ({
+				id: row.body.id,
+				number: row.body.number,
+				title: row.body.title,
+				stage: row.body.stage,
+				mark: markOf(row.body, byId),
+				line: row.body.progress || row.body.dispatch?.message || row.body.summary.split("\n")[0] || "",
+				branch: row.body.branch,
+				session_id: row.body.dispatch?.sessionId ?? "",
+				block_id: row.body.dispatch?.blockId ?? "",
+				window_id: row.body.dispatch?.windowId ?? "",
+			}));
+			const fingerprint = JSON.stringify(payload);
+			try {
+				if (fingerprint !== bridge.synced) {
+					await this.#rex.callBlock(bridge.sessionId, bridge.blockId, "sync", { board: boardId, cards: payload });
+					bridge.synced = fingerprint;
+				}
+				const drained = await this.#rex.callBlock(bridge.sessionId, bridge.blockId, "drain", { after: bridge.seq });
+				const reports = parseBridgeDrain(drained);
+				for (const report of reports) {
+					if (report.seq > bridge.seq) bridge.seq = report.seq;
+					await this.#applyBridgeReport(boardId, board, report, store, root);
+				}
+			} catch (error) {
+				const text = wordsOf(error);
+				if (/not found/i.test(text)) this.#bridges.delete(boardId);
+			}
+		}
+	}
+
+	async #applyBridgeReport(
+		boardId: BoardId,
+		board: StoredBoard,
+		report: BridgeReport,
+		store: Store,
+		root: Root,
+	): Promise<void> {
+		const cardId = report.card as CardId;
+		const at: At = { board: boardId, card: cardId };
+		const row = await store.card(at, root);
+		if (row === null || row.body.archived) return;
+		switch (report.kind) {
+			case "progress":
+				await changeCard(store, at, () => ({ body: { progress: report.text } }), root);
+				return;
+			case "ready": {
+				const files = await this.#ingestWorktreeFiles(boardId, row, report.screenshots, store, root);
+				const said = entry(BOARD, "review", report.summary || "Offered for review via Rex bridge.", "none");
+				await changeCard(
+					store,
+					at,
+					(cur) =>
+						cur.body.stage === "done" || cur.body.job !== null
+							? undefined
+							: {
+									body: {
+										...moved(cur.body, board.statuses, "review"),
+										summary: report.summary || cur.body.summary,
+										progress: "",
+										asking: false,
+										problem: null,
+									},
+									entries: [said],
+									files,
+									entryOf: said.id,
+								},
+					root,
+				);
+				return;
+			}
+			case "finish": {
+				const said = entry(BOARD, "event", report.summary || "Finished without code via Rex bridge.", "none");
+				await changeCard(
+					store,
+					at,
+					(cur) =>
+						cur.body.stage === "done" || cur.body.job !== null
+							? undefined
+							: {
+									body: {
+										...moved(cur.body, board.statuses, "done"),
+										summary: report.summary || cur.body.summary,
+										progress: "",
+										asking: false,
+										problem: null,
+										job: newJob("cleanup"),
+									},
+									entries: [said],
+								},
+					root,
+				);
+				return;
+			}
+			case "block": {
+				const all = await store.cardsNow({ board: boardId }, root);
+				const graph = new Map<CardId, readonly CardId[]>(all.map((each) => [each.card, each.body.blockedBy]));
+				const valid = report.on.filter((id) => id !== cardId && graph.has(id as CardId)) as CardId[];
+				if (valid.length === 0) return;
+				const merged = [...new Set([...row.body.blockedBy, ...valid])];
+				graph.set(cardId, merged);
+				if (hasCycle(graph)) return;
+				await changeCard(
+					store,
+					at,
+					() => ({
+						body: { blockedBy: merged },
+						entries: [event(`Waiting on ${valid.join(", ")}.`)],
+					}),
+					root,
+				);
+				return;
+			}
+			case "attach": {
+				const files = await this.#ingestWorktreeFiles(boardId, row, report.paths, store, root);
+				if (files.length === 0 && report.text === "") return;
+				const said = entry(BOARD, "comment", report.text, "none");
+				await changeCard(store, at, () => ({ entries: [said], files, entryOf: said.id }), root);
+				return;
+			}
+			case "approve": {
+				if (row.body.stage !== "review" || row.body.job !== null) return;
+				await changeCard(
+					store,
+					at,
+					(cur) =>
+						cur.body.stage === "review" && cur.body.job === null
+							? { body: { job: newJob("land"), problem: null }, inner: { landedBy: "Rex" } }
+							: undefined,
+					root,
+				);
+				return;
+			}
+		}
+	}
+
+	/** Copies files named by an agent from its card's worktree into `FileBox` + `store`, returning their `FileId`s. */
+	async #ingestWorktreeFiles(
+		boardId: BoardId,
+		row: StoredCard,
+		paths: readonly string[],
+		store: Store,
+		root: Root,
+	): Promise<FileId[]> {
+		const base = row.body.worktree;
+		if (base === "" || paths.length === 0) return [];
+		const baseResolved = resolve(base);
+		const box = this.#box();
+		const ids: FileId[] = [];
+		for (const raw of paths) {
+			const full = isAbsolute(raw) ? resolve(raw) : resolve(baseResolved, raw);
+			// Only ingest files inside the card's own worktree.
+			if (!full.startsWith(`${baseResolved}/`) && full !== baseResolved) continue;
+			try {
+				const info = await stat(full);
+				if (!info.isFile() || info.size > FILE_MAX) continue;
+				const data = await readFile(full);
+				const id = uuidv7() as FileId;
+				const name = basename(full);
+				const mime = mimeOf(name);
+				const at = epochNow();
+				await store.addFile(
+					{ id, board: boardId, card: "", complete: false, at, file: { id, name, mime, size: 0, entry: "", at } },
+					root,
+				);
+				await box.append(id, data);
+				await store.grewFile({ id, size: data.length, complete: true }, root);
+				ids.push(id);
+			} catch {
+				// Ignore unreadable path.
+			}
+		}
+		return ids;
+	}
 }
 
 const THE_BOARD: InputAuthor = { kind: "plugin", plugin: workbenchPlugin.name, name: "Workbench board" };
@@ -1081,22 +1447,44 @@ function authorWords(author: Entry["author"]): string {
 	return "Another agent on the card";
 }
 
-/** One entry's words for the agent, with the files that came with it named. */
-function wordsToAgent(
-	entry: Entry,
-	files: readonly { readonly id: string; readonly name: string; readonly mime: string }[],
-): string {
+/** One entry's words for the agent, with any attached files named by their materialized path. */
+function wordsToAgent(entry: Entry, files: readonly PromptAttachment[]): string {
 	return `${authorWords(entry.author)}:\n\n${withAttachments(entry.text, files)}`;
 }
 
-/** An entry's text with the names of the files that came with it. */
-function withAttachments(
-	text: string,
-	files: readonly { readonly id: string; readonly name: string; readonly mime: string }[],
-): string {
+/** An entry's text with its attached files named by their local path inside `.pi-roam/attachments/`. */
+function withAttachments(text: string, files: readonly PromptAttachment[]): string {
 	if (files.length === 0) return text;
-	const listed = files.map((file) => `- ${file.name} (attachment ${file.id}, ${file.mime})`).join("\n");
-	return `${text}\n\nAttached to card:\n${listed}`;
+	const listed = files.map((file) => `- ${file.name} (${file.mime}): \`${file.path}\``).join("\n");
+	return text.trim() === "" ? `Attached:\n${listed}` : `${text}\n\nAttached:\n${listed}`;
+}
+
+function safeFileName(name: string, id: string): string {
+	const cleaned = basename(name)
+		.replace(/[^A-Za-z0-9._-]+/g, "_")
+		.replace(/^\.+/, "");
+	const short = id.slice(0, 8);
+	return cleaned === "" ? short : `${short}-${cleaned}`;
+}
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+	png: "image/png",
+	jpg: "image/jpeg",
+	jpeg: "image/jpeg",
+	gif: "image/gif",
+	webp: "image/webp",
+	mp4: "video/mp4",
+	webm: "video/webm",
+	mov: "video/quicktime",
+	pdf: "application/pdf",
+	txt: "text/plain",
+	log: "text/plain",
+	md: "text/markdown",
+	json: "application/json",
+};
+
+function mimeOf(name: string): string {
+	return MIME_BY_EXT[name.split(".").at(-1)?.toLowerCase() ?? ""] ?? "application/octet-stream";
 }
 
 function keyOf({ board, card }: At): At {

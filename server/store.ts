@@ -38,6 +38,7 @@ import {
 	Card,
 	CardFile,
 	CardId,
+	CardV1,
 	ChangeCount,
 	Config,
 	Entry,
@@ -201,17 +202,29 @@ const BoardsV1 = workbenchPlugin.table("boards", {
 
 const Boards = evolveTable(BoardsV1, (t) => t.add("atOnce", int({ default: AT_ONCE })));
 
-const Cards = workbenchPlugin.table("cards", {
+/** Version 1, as first stored before `dispatch.pane` was added: never changed. */
+const CardsV1 = workbenchPlugin.table("cards", {
 	version: 1,
 	columns: {
 		board: BoardId,
 		card: str(),
 		rev: int(),
-		body: json(Card, { version: 1 }),
+		body: json(CardV1, { version: 1 }),
 		inner: json(Inner, { version: 1 }),
 	},
 	key: ["board", "card"],
 });
+
+const Cards = evolveTable(CardsV1, (t) =>
+	t.json(
+		"body",
+		json(Card, {
+			version: 2,
+			// V1 cards differ only by lacking the optional `dispatch.pane` field.
+			migrate: (old) => old as Card,
+		}),
+	),
+);
 
 const Entries = workbenchPlugin.table("entries", {
 	version: 1,

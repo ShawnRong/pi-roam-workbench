@@ -9,7 +9,7 @@ import type { Boards } from "../boards.tsx";
 import { byIdOf } from "../card/actions.tsx";
 import { ago, shownOf, useT } from "../card-state.ts";
 import { useAdding } from "./add-board.tsx";
-import { useInboxCount } from "./inbox.tsx";
+import { useInboxCount, waitingReviewsOf } from "./inbox.tsx";
 import { useMyId, useNow } from "./me.ts";
 import type { AppRoute } from "./route.ts";
 
@@ -50,7 +50,7 @@ export function Rail({
 				<span className={styles.grow}>{t("todo")}</span>
 				{todo === 0 ? null : <span className={styles.count}>{todo}</span>}
 			</a>
-			<InboxRow here={home === "inbox"} />
+			<InboxRow all={all} here={home === "inbox"} />
 			<a
 				aria-current={home === "all" ? "page" : undefined}
 				className={styles.railRow}
@@ -116,10 +116,10 @@ export function Rail({
 	);
 }
 
-/** Pi's Inbox: requests of every session, not only of cards. */
-function InboxRow({ here }: { here: boolean }) {
+/** Pi's Inbox plus the boards' own cards waiting for review. */
+function InboxRow({ all, here }: { all: Boards; here: boolean }) {
 	const t = useT();
-	const count = useInboxCount();
+	const count = useInboxCount() + waitingReviewsOf(all).length;
 	return (
 		<a aria-current={here ? "page" : undefined} className={styles.railRow} href={homePath(["~inbox"], BoardApp)}>
 			<InboxIcon />

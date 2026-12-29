@@ -31,6 +31,8 @@ export interface RexSession {
 export interface RexBlock {
 	readonly blockId: string;
 	readonly windowId: string;
+	/** The block's creator/flavor name (e.g. `com.superlogical.terminal`, `workbench.bridge`). */
+	readonly creatorName?: string;
 }
 
 /** What opening an agent's pane answers. */
@@ -54,9 +56,14 @@ export interface RexPaneInput extends RexNewInput {
 
 /** One program status record as Rex stores it (OSC 7501; docs/rex-dispatch.md §1). */
 export interface RexStatusRecord {
+	readonly id?: string;
 	readonly state: string;
 	readonly kind?: string;
 	readonly msg?: string;
+	readonly title?: string;
+	readonly app?: string;
+	readonly effective_app?: string;
+	readonly ownerPid?: number;
 	readonly updated_at?: string;
 }
 
@@ -106,12 +113,22 @@ export interface RexRunner {
 	paneInfo(sessionId: string, blockId: string): Promise<RexPaneInfo>;
 	/** Follows every event of the server (`rex events --all --json`); the stream runs until `stop`. */
 	events(handlers: RexEventsHandlers): RexEvents;
-	/** Reads a terminal pane's screen and scrollback (`rex capture --trim`). */
+	/** Reads a terminal pane's active screen (Rex 1.1 `format` active viewport, falling back to `rex capture --trim`). */
 	captureBlock(sessionId: string, blockId: string): Promise<string>;
+	/** Sends text and/or a key atomically via Rex 1.1 `com.superlogical.terminal.input` (bracketed paste), falling back to `send`/`send-key` on Rex 1.0. */
+	sendInput(
+		sessionId: string,
+		blockId: string,
+		input: { readonly paste?: string; readonly key?: string },
+	): Promise<void>;
 	/** Types exact text into a terminal pane (`rex send`). */
 	sendText(sessionId: string, blockId: string, text: string): Promise<void>;
 	/** Presses a key in a terminal pane (`rex send-key`). */
 	sendKey(sessionId: string, blockId: string, key: string): Promise<void>;
+	/** Focuses a block and selects its tab in the connected Rex app (Rex 1.1 + Remote Control). */
+	focusPane(sessionId: string, blockId: string, windowId?: string): Promise<void>;
+	/** Calls a custom method on a Rex 1.1 Lua block (`rex block call -s <session> -b <block> <method> <json>`). */
+	callBlock(sessionId: string, blockId: string, method: string, args?: Record<string, unknown>): Promise<unknown>;
 	/** Closes a block, ending its program (`rex block close`). */
 	closeBlock(sessionId: string, blockId: string): Promise<void>;
 	/** Destroys a session and everything in it (`rex session kill`). */
@@ -268,13 +285,24 @@ export class RexCli implements RexRunner {
 				const one = record(item);
 				const state = one === undefined ? undefined : stringField(one, "state");
 				if (one === undefined || state === undefined || state === "") continue;
+				const id = stringField(one, "id");
 				const kind = stringField(one, "kind");
 				const msg = stringField(one, "msg") ?? stringField(one, "message");
+				const title = stringField(one, "title");
+				const app = stringField(one, "app");
+				const effectiveApp = stringField(one, "effective_app");
+				const owner = record(one.owner);
+				const ownerPid = typeof owner?.pid === "number" && owner.pid > 0 ? owner.pid : undefined;
 				const updatedAt = stringField(one, "updated_at");
 				result.push({
+					...(id === undefined ? {} : { id }),
 					state,
 					...(kind === undefined ? {} : { kind }),
 					...(msg === undefined ? {} : { msg }),
+					...(title === undefined ? {} : { title }),
+					...(app === undefined ? {} : { app }),
+					...(effectiveApp === undefined ? {} : { effective_app: effectiveApp }),
+					...(ownerPid === undefined ? {} : { ownerPid }),
 					...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
 				});
 			}
@@ -354,7 +382,40 @@ export class RexCli implements RexRunner {
 	}
 
 	async captureBlock(sessionId: string, blockId: string): Promise<string> {
+		// Rex 1.1 Public Preview: `format` with `area.from.tag = "active"` captures only the visible viewport without
+		// stale scrollback menus. Fall back to `rex capture --trim` on Rex 1.0 or when unavailable.
+		try {
+			const argsJson = JSON.stringify({ trim: true, area: { from: { tag: "active", x: 0, y: 0 } } });
+			const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "format", argsJson]);
+			const payload = record(parseMaybeJson(stdout));
+			const content = payload === undefined ? undefined : stringField(payload, "content");
+			if (content !== undefined) return content;
+		} catch {
+			// Fall back to `rex capture --trim`.
+		}
 		return await this.#cli(["capture", "-s", sessionId, "-b", blockId, "--trim"]);
+	}
+
+	async sendInput(
+		sessionId: string,
+		blockId: string,
+		input: { readonly paste?: string; readonly key?: string },
+	): Promise<void> {
+		const parts: Record<string, string>[] = [];
+		if (input.paste !== undefined && input.paste !== "") parts.push({ paste: input.paste });
+		if (input.key !== undefined && input.key !== "") parts.push({ key: input.key });
+		if (parts.length === 0) return;
+		try {
+			await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, "input", JSON.stringify({ parts })]);
+			return;
+		} catch (error) {
+			// Only fall back to Rex 1.0 `send`/`send-key` when `input` does not exist; on any other error the text may
+			// already have arrived, and resending would deliver it twice.
+			const text = error instanceof Error ? error.message : String(error);
+			if (!/method_not_found|unknown method|not found|invalid/i.test(text)) throw error;
+		}
+		if (input.paste !== undefined && input.paste !== "") await this.sendText(sessionId, blockId, input.paste);
+		if (input.key !== undefined && input.key !== "") await this.sendKey(sessionId, blockId, input.key);
 	}
 
 	async sendText(sessionId: string, blockId: string, text: string): Promise<void> {
@@ -363,6 +424,37 @@ export class RexCli implements RexRunner {
 
 	async sendKey(sessionId: string, blockId: string, key: string): Promise<void> {
 		await this.#cli(["send-key", "-s", sessionId, "-b", blockId, key]);
+	}
+
+	async focusPane(sessionId: string, blockId: string, windowId = ""): Promise<void> {
+		// Focuses the block and asks the connected Rex app client to switch to its tab (requires Remote Control).
+		const lua = [
+			`local sid = ${JSON.stringify(sessionId)}`,
+			`local bid = ${JSON.stringify(blockId)}`,
+			`local wid = ${JSON.stringify(windowId)}`,
+			`rex.call("session.attach", { session_id = sid })`,
+			`local ok, err = rex.call("session.focus_block", { session_id = sid, block_id = bid })`,
+			`if not ok then error(tostring(err or "focus_block failed"), 0) end`,
+			`local clients = (rex.call("client.list", {}) or {}).clients or {}`,
+			`for _, c in ipairs(clients) do`,
+			`  if c.info and c.info.kind == "app" then`,
+			`    local args = { session_id = sid }`,
+			`    if wid ~= "" then args.window_id = wid end`,
+			`    rex.call("client.perform", { client_id = c.client_id, action = "session.select", args = args })`,
+			`  end`,
+			`end`,
+		].join("\n");
+		await this.#cli(["do", "-e", lua]);
+	}
+
+	async callBlock(
+		sessionId: string,
+		blockId: string,
+		method: string,
+		args: Record<string, unknown> = {},
+	): Promise<unknown> {
+		const stdout = await this.#cli(["block", "call", "-s", sessionId, "-b", blockId, method, JSON.stringify(args)]);
+		return parseMaybeJson(stdout);
 	}
 
 	async closeBlock(sessionId: string, blockId: string): Promise<void> {
@@ -413,11 +505,27 @@ export function resolveRex(
 	return "rex";
 }
 
-/** The copies of `rex` the Rex app installs: its server's helpers inside the app bundle, in Applications and the home. */
+/** The copies of `rex` the Rex app installs: Rex 1.1 Public Preview's Current server first, then the app bundle. */
 function appRexPaths(env: NodeJS.ProcessEnv): string[] {
 	const home = env.HOME ?? homedir();
 	const helper = "Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
-	return [join("/Applications", "Rex.app", helper), join(home, "Applications", "Rex.app", helper)];
+	return [
+		join(
+			home,
+			"Library",
+			"Application Support",
+			"com.superlogical.rex",
+			"RexServer",
+			"Versions",
+			"Current",
+			"Rex Server.app",
+			"Contents",
+			"MacOS",
+			"rex",
+		),
+		join("/Applications", "Rex.app", helper),
+		join(home, "Applications", "Rex.app", helper),
+	];
 }
 
 /** Whether `path` is a file this user may run. */
@@ -589,7 +697,12 @@ function blocksOf(payload: unknown): RexBlock[] | undefined {
 		const one = record(item);
 		const id = one === undefined ? undefined : stringField(one, "block_id");
 		if (id === undefined || id === "") continue;
-		result.push({ blockId: id, windowId: stringField(one ?? {}, "window_id") ?? "" });
+		const creatorName = stringField(one ?? {}, "creator_name");
+		result.push({
+			blockId: id,
+			windowId: stringField(one ?? {}, "window_id") ?? "",
+			...(creatorName === undefined ? {} : { creatorName }),
+		});
 	}
 	return result;
 }

@@ -1,8 +1,8 @@
 // The boards' files on the server: one file per attachment, named by its id, in a folder of the plugin's in Pi's data
 // folder. Their names, sizes and cards are rows of the store.
 
-import { appendFile, mkdir, open, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, copyFile, mkdir, open, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { arr, type FacetHost, method, obj, type PiRoamPrincipal, str } from "@earendil-works/pi-roam/v1";
 import { ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { workbenchPlugin } from "../plugin.ts";
@@ -44,6 +44,18 @@ export class FileBox {
 
 	async remove(ids: readonly string[]): Promise<void> {
 		for (const id of ids) await rm(this.#path(id), { force: true });
+	}
+
+	/** Copies file `id` to `destination` (making parent folders); false when the stored file is missing. */
+	async copyTo(id: string, destination: string): Promise<boolean> {
+		try {
+			await mkdir(dirname(destination), { recursive: true });
+			await copyFile(this.#path(id), destination);
+			return true;
+		} catch (error) {
+			if (isFileMissing(error)) return false;
+			throw error;
+		}
 	}
 }
 

@@ -20,7 +20,7 @@ import {
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { BoardId, CardId } from "./contract.ts";
-import { BlockStatus, type Folded, readRexEvent } from "./dispatch-watch.ts";
+import { type BlockMeta, BlockStatus, type Folded, readRexEvent } from "./dispatch-watch.ts";
 import { DISPATCH_STALL_MS, formatElapsed } from "./domain.ts";
 import { workbenchPlugin } from "./plugin.ts";
 import type { RexPaneInfo, RexRunner } from "./rex.ts";
@@ -84,8 +84,8 @@ interface Target {
 	queue: Promise<void>;
 }
 
-/** What the listener tells the engine: which block moved, what it says now, and optional pane details to show. */
-export type DispatchChange = (row: WatchedRun, folded: Folded, pane?: RexPaneInfo) => void;
+/** What the listener tells the engine: which block moved, what it says now, optional pane details, and process meta. */
+export type DispatchChange = (row: WatchedRun, folded: Folded, pane?: RexPaneInfo, meta?: BlockMeta) => void;
 
 /** Serves the listener on `host`, with `rex` to run: it is live for the plugin's life. */
 export function serveDispatchWatch(host: FacetHost<PiRoamPrincipal>, rex: RexRunner, onChange: DispatchChange): void {
@@ -194,7 +194,7 @@ async function follow(
 			}
 			target.wrote = folded;
 			try {
-				onChange(target.row, folded, pane);
+				onChange(target.row, folded, pane, target.status.meta);
 			} catch (error) {
 				reportError(`workbench: could not apply ${folded.phase} to card ${target.row.card}`, error, ctx);
 			}
@@ -317,6 +317,7 @@ function sameFolded(wrote: Folded | undefined, folded: Folded): boolean {
 		wrote.blockedKind === folded.blockedKind &&
 		wrote.message === folded.message &&
 		wrote.exitCode === folded.exitCode &&
-		wrote.stalled === folded.stalled
+		wrote.stalled === folded.stalled &&
+		(wrote.background?.join("\0") ?? "") === (folded.background?.join("\0") ?? "")
 	);
 }

@@ -113,8 +113,7 @@ export const DispatchPaneSchema = obj({
 });
 export type DispatchPane = Static<typeof DispatchPaneSchema>;
 
-/** A card's dispatch: the Rex session and block running an agent CLI for it, and what that run last said. */
-export const DispatchSchema = obj({
+const dispatchV1Fields = {
 	agent: str({ max: AGENT_MAX }),
 	template: str({ max: TEMPLATE_ID_MAX }),
 	sessionId: str({ max: 200 }),
@@ -127,6 +126,14 @@ export const DispatchSchema = obj({
 	lastEventAt: int({ min: 0 }),
 	finishedAt: int({ min: 0 }),
 	exitCode: opt(int({ min: 0, max: 255 })),
+};
+
+/** Version 1 of `DispatchSchema`, before `pane` was added: frozen for `workbench.cards` v1 table history. */
+const DispatchV1Schema = obj(dispatchV1Fields);
+
+/** A card's dispatch: the Rex session and block running an agent CLI for it, and what that run last said. */
+export const DispatchSchema = obj({
+	...dispatchV1Fields,
 	/** Read when the agent blocks or stalls; dropped once the run moves on. */
 	pane: opt(DispatchPaneSchema),
 });
@@ -215,8 +222,7 @@ export const Problem = obj({
 });
 export type Problem = Static<typeof Problem>;
 
-/** A card as the board shows it. The description and the thread come with `card`. */
-export const Card = obj({
+const cardBaseBeforeDispatch = {
 	id: CardId,
 	/** Its number on the board: how people name it. */
 	number: int({ min: 1 }),
@@ -239,9 +245,9 @@ export const Card = obj({
 	autoStart: bool(),
 	/** The card whose agent made this one. */
 	createdFrom: nullable(CardId),
+};
 
-	/** Its last (or running) Rex dispatch; none while it was never dispatched. */
-	dispatch: nullable(DispatchSchema),
+const cardBaseAfterDispatch = {
 	/** The dispatch's state as last seen. */
 	run: oneOf("none", "idle", "busy", "failed", "stopped"),
 	/** Its agent is blocked on a person (a permission prompt, a question, a sign-in). */
@@ -261,6 +267,22 @@ export const Card = obj({
 	cover: nullable(FileId),
 	files: int({ min: 0 }),
 	comments: int({ min: 0 }),
+};
+
+/** Version 1 of `Card`, as `workbench.cards` v1 stored it (before `dispatch.pane`): never changed. */
+export const CardV1 = obj({
+	...cardBaseBeforeDispatch,
+	/** Its last (or running) Rex dispatch; none while it was never dispatched. */
+	dispatch: nullable(DispatchV1Schema),
+	...cardBaseAfterDispatch,
+});
+
+/** A card as the board shows it. The description and the thread come with `card`. */
+export const Card = obj({
+	...cardBaseBeforeDispatch,
+	/** Its last (or running) Rex dispatch; none while it was never dispatched. */
+	dispatch: nullable(DispatchSchema),
+	...cardBaseAfterDispatch,
 });
 export type Card = Static<typeof Card>;
 
@@ -536,17 +558,25 @@ export const BoardKind = workbenchPlugin.thing("board", {
 		/** Writes a comment, or changes the caller's own unsent one. An agent leaves out `quote`. */
 		note: method(obj({ ...one, id: NoteId, ...noteAt, quote: opt(str({ max: 20_000 })), text: NoteText }), nul()),
 		removeNote: method(obj({ ...one, id: NoteId }), nul()),
-		/** Reads the dispatched Rex pane's current screen (`rex capture --trim`). */
-		captureDispatch: method(obj(one), obj({ screen: str({ max: DISPATCH_CAPTURE_MAX }) })),
-		/** Sends text or a key press back to the dispatched Rex pane (`rex send` / `rex send-key`). */
+		/** Reads the dispatched Rex pane's current screen (Rex 1.1 active viewport `format`, falling back to `capture --trim`). */
+		captureDispatch: method(
+			obj(one),
+			obj({ screen: str({ max: DISPATCH_CAPTURE_MAX }), updatedAt: opt(str({ max: 80 })) }),
+		),
+		/** Sends text or a key press back to the dispatched Rex pane (Rex 1.1 `input` paste/key, with TOCTOU prompt verification). */
 		replyDispatch: method(
 			obj({
 				...one,
 				text: opt(str({ max: DISPATCH_REPLY_MAX })),
 				key: opt(DispatchKeySchema),
+				/** When answering a numbered choice, the screen & status timestamp the user saw (refused if changed). */
+				expectedScreen: opt(str({ max: DISPATCH_CAPTURE_MAX })),
+				expectedUpdatedAt: opt(str({ max: 80 })),
 			}),
 			nul(),
 		),
+		/** Focuses the card's dispatched Rex pane and switches the connected Rex app to its tab (Rex 1.1 + Remote Control). */
+		focusDispatch: method(obj(one), nul()),
 
 		// The orchestrator's own.
 		startRun: method(
@@ -598,6 +628,7 @@ export const BoardKind = workbenchPlugin.thing("board", {
 				"note",
 				"removeNote",
 				"replyDispatch",
+				"focusDispatch",
 			],
 			atLeast: participant,
 		},

@@ -18,7 +18,7 @@ export const DEFAULT_GUIDE = `## Questions from agents
 - Tell me when a run is over: what was done, what needs me, what you would do next. Keep it short.
 - In between, write only when something needs me.`;
 
-const TOOLS = "mitsuhiko__kanbanestrator__board";
+const TOOLS = "workbench__board";
 
 /** What a run is told about, one word per card; anything else is quiet progress. */
 function stateOf(card: Card | undefined): string {
@@ -64,7 +64,14 @@ export function runNews(run: Run, news: readonly CardId[], cards: ReadonlyMap<Ca
 			return `- ${name} is done${card.landed === null ? "" : ` and landed as ${card.landed.commit.slice(0, 10)}`}: ${cut(card.summary, 600)}`;
 		if (state === "review")
 			return `- ${name} is offered for review, in ${card.worktree || "no worktree"}: ${cut(card.summary, 1_000)}`;
-		if (state === "asking") return `- ${name}: its agent asked a question. Read it in its thread or session.`;
+		if (state === "asking") {
+			const kind = card.dispatch?.blockedKind;
+			const msg = card.dispatch?.message.trim() ?? "";
+			const detail = [kind, msg].filter((part): part is string => part !== undefined && part !== "").join(": ");
+			return detail === ""
+				? `- ${name}: its agent is blocked and waiting on input. Read the card or answer it.`
+				: `- ${name}: its agent is blocked (${cut(detail, 600)}). Answer it with \`${TOOLS}__answer\` or leave it to a person.`;
+		}
 		if (state === "abandoned") return `- ${name} was abandoned by a person: leave it.`;
 		if (state === "archived") return `- ${name} was archived.`;
 		return `- ${name} is stuck: ${cut(card.problem?.text ?? "", 600)}`;

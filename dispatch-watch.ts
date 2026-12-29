@@ -6,9 +6,14 @@ import { BLOCKED_KINDS, type BlockedKind, type DispatchPhase } from "./domain.ts
 
 /** One program status record as Rex keeps it: `state` and, when blocked, what the agent waits for. */
 export interface StatusRecord {
+	readonly id?: string;
 	readonly state: string;
 	readonly kind?: string;
 	readonly msg?: string;
+	readonly title?: string;
+	readonly app?: string;
+	readonly effective_app?: string;
+	readonly ownerPid?: number;
 	/** When the record was written (an ISO time); ties in the fold go to the latest. */
 	readonly updated_at?: string;
 }
@@ -30,6 +35,15 @@ export interface Folded {
 	readonly exitCode?: number;
 	/** Whether the run went quiet while working (the stall rule), not an error the agent reported. */
 	readonly stalled?: true;
+	/** Active background tasks reported under non-root record ids (`r.id !== ""` with `state === "working"`). */
+	readonly background?: readonly string[];
+}
+
+/** Optional agent process metadata collected from status records (for matching local transcripts). */
+export interface BlockMeta {
+	readonly ownerPid?: number;
+	readonly app?: string;
+	readonly updatedAt?: string;
 }
 
 /** What one line of `rex events --json` tells about a block (or its session). */
@@ -73,9 +87,14 @@ export class BlockStatus {
 	/** Whether the block's records last said it was working or blocked: an `idle` after that is an interruption. */
 	#active = false;
 
-	/** Replaces the records with Rex's snapshot: program_status leaves ids out (the first is the root). */
+	/** Replaces the records with Rex's snapshot: program_status leaves ids out on the root record. */
 	snapshot(records: readonly StatusRecord[]): void {
-		this.#records = new Map(records.map((record, at) => [at === 0 ? "" : `#${at}`, record]));
+		this.#records = new Map(
+			records.map((record, at) => {
+				const key = record.id !== undefined ? record.id : at === 0 ? "" : `#${at}`;
+				return [key, record];
+			}),
+		);
 		this.#ended = undefined;
 		this.#active = active(foldRecords(records)?.state);
 	}
@@ -141,10 +160,35 @@ export class BlockStatus {
 		}
 		const record = folded.record;
 		const blockedKind = folded.state === "blocked" ? blockedKindOf(record.kind) : undefined;
+		const background: string[] = [];
+		for (const [id, item] of this.#records) {
+			if (id !== "" && item.state === "working") {
+				const label = (item.title ?? item.msg ?? "").trim();
+				if (label !== "") background.push(label);
+			}
+		}
 		return {
 			phase: folded.state,
 			...(blockedKind === undefined ? {} : { blockedKind }),
 			message: (record.msg ?? "").trim(),
+			...(background.length === 0 ? {} : { background }),
+		};
+	}
+
+	/** Owning process metadata from the block's records (PID, app name, latest timestamp). */
+	get meta(): BlockMeta {
+		const folded = foldRecords([...this.#records.values()]);
+		let ownerPid = folded?.record.ownerPid;
+		let app = folded?.record.effective_app ?? folded?.record.app;
+		const updatedAt = folded?.record.updated_at;
+		for (const item of this.#records.values()) {
+			if (ownerPid === undefined && item.ownerPid !== undefined) ownerPid = item.ownerPid;
+			if (app === undefined) app = item.effective_app ?? item.app;
+		}
+		return {
+			...(ownerPid === undefined ? {} : { ownerPid }),
+			...(app === undefined ? {} : { app }),
+			...(updatedAt === undefined ? {} : { updatedAt }),
 		};
 	}
 }
@@ -226,11 +270,20 @@ function statusRecord(value: unknown): StatusRecord | undefined {
 	const kind = stringOf(one.kind);
 	// Rex's snapshots and events have used both names for the message; the fold keeps `msg` either way.
 	const msg = stringOf(one.msg) ?? stringOf(one.message);
+	const title = stringOf(one.title);
+	const app = stringOf(one.app);
+	const effectiveApp = stringOf(one.effective_app);
+	const owner = record(one.owner);
+	const ownerPid = typeof owner?.pid === "number" && owner.pid > 0 ? owner.pid : undefined;
 	const updatedAt = stringOf(one.updated_at);
 	return {
 		state,
 		...(kind === undefined ? {} : { kind }),
 		...(msg === undefined ? {} : { msg }),
+		...(title === undefined ? {} : { title }),
+		...(app === undefined ? {} : { app }),
+		...(effectiveApp === undefined ? {} : { effective_app: effectiveApp }),
+		...(ownerPid === undefined ? {} : { ownerPid }),
 		...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
 	};
 }

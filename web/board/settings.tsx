@@ -180,12 +180,6 @@ export function BoardSettings({ workspace, held }: { workspace: WorkspaceId; hel
 					label={t("agentsLand")}
 					onChange={(agentsLand) => set({ agentsLand })}
 				/>
-				<CheckRow
-					checked={config.archiveSessions}
-					disabled={off}
-					label={t("archiveSessions")}
-					onChange={(archiveSessions) => set({ archiveSessions })}
-				/>
 				<ValueRow
 					control={
 						<CommitText

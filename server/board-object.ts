@@ -977,8 +977,19 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 						});
 					}
 					try {
-						const raw = await rex.captureBlock(dispatch.sessionId, dispatch.blockId);
-						return { screen: trimCapture(raw, DISPATCH_CAPTURE_MAX) };
+						const [raw, snap] = await Promise.all([
+							rex.captureBlock(dispatch.sessionId, dispatch.blockId),
+							rex.programStatus(dispatch.sessionId, dispatch.blockId).catch(() => undefined),
+						]);
+						const rootRecord =
+							snap?.kind === "ok"
+								? (snap.records.find((each) => (each.id ?? "") === "") ?? snap.records[0])
+								: undefined;
+						const updatedAt = rootRecord?.updated_at;
+						return {
+							screen: trimCapture(raw, DISPATCH_CAPTURE_MAX),
+							...(updatedAt === undefined ? {} : { updatedAt: updatedAt.slice(0, 80) }),
+						};
 					} catch (error) {
 						const detail = error instanceof Error ? error.message : String(error);
 						throw new ChordError({
@@ -988,7 +999,7 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 						});
 					}
 				},
-				replyDispatch: async ({ card, text, key }, ctx) => {
+				replyDispatch: async ({ card, text, key, expectedScreen, expectedUpdatedAt }, ctx) => {
 					const hasText = text !== undefined && text !== "";
 					if (!hasText && key === undefined) {
 						throw invalid("args", "workbench: a reply needs text or a key", {
@@ -1002,15 +1013,66 @@ export function serveBoards(host: FacetHost<PiRoamPrincipal>, rex: RexRunner): v
 							message: messages.message("noDispatchToRead"),
 						});
 					}
+					// TOCTOU verification for numbered choices: re-read status + active screen before pressing a digit so a
+					// prompt that changed or disappeared never gets accidentally approved.
+					const isDigit = key !== undefined && /^[1-9]$/.test(key);
+					if (isDigit && expectedScreen !== undefined) {
+						const snap = await rex.programStatus(dispatch.sessionId, dispatch.blockId);
+						const rootRecord =
+							snap.kind === "ok"
+								? (snap.records.find((each) => (each.id ?? "") === "") ?? snap.records[0])
+								: undefined;
+						if (
+							rootRecord?.state !== "blocked" ||
+							(expectedUpdatedAt !== undefined &&
+								rootRecord.updated_at !== undefined &&
+								rootRecord.updated_at !== expectedUpdatedAt)
+						) {
+							throw invalid("args", "workbench: the pane's prompt changed before the choice was sent", {
+								message: messages.message("dispatchPromptChanged"),
+							});
+						}
+						const liveScreen = trimCapture(
+							await rex.captureBlock(dispatch.sessionId, dispatch.blockId),
+							DISPATCH_CAPTURE_MAX,
+						);
+						if (liveScreen !== trimCapture(expectedScreen, DISPATCH_CAPTURE_MAX)) {
+							throw invalid("args", "workbench: the pane's screen changed before the choice was sent", {
+								message: messages.message("dispatchPromptChanged"),
+							});
+						}
+					}
 					try {
-						if (hasText) await rex.sendText(dispatch.sessionId, dispatch.blockId, text);
-						if (key !== undefined) await rex.sendKey(dispatch.sessionId, dispatch.blockId, key);
+						await rex.sendInput(dispatch.sessionId, dispatch.blockId, {
+							...(hasText ? { paste: text } : {}),
+							...(key === undefined ? {} : { key }),
+						});
 					} catch (error) {
 						const detail = error instanceof Error ? error.message : String(error);
 						throw new ChordError({
 							code: "unavailable",
 							message: `workbench: rex failed to send input to the dispatch: ${detail}`,
 							details: { message: messages.message("rexReplyFailed", detail) },
+						});
+					}
+					return null;
+				},
+				focusDispatch: async ({ card }, ctx) => {
+					const row = await cardNow(card, ctx);
+					const dispatch = row.body.dispatch;
+					if (dispatch === null) {
+						throw invalid("args", "workbench: this card has no dispatch", {
+							message: messages.message("noDispatchToRead"),
+						});
+					}
+					try {
+						await rex.focusPane(dispatch.sessionId, dispatch.blockId, dispatch.windowId);
+					} catch (error) {
+						const detail = error instanceof Error ? error.message : String(error);
+						throw new ChordError({
+							code: "unavailable",
+							message: `workbench: rex failed to focus the dispatch pane: ${detail}`,
+							details: { message: messages.message("openInRexFailed", detail) },
 						});
 					}
 					return null;

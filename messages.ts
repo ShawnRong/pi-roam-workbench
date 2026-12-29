@@ -4,6 +4,11 @@ import { workbenchPlugin } from "./plugin.ts";
 export const messages = workbenchPlugin.messages({
 	en: {
 		dispatchAddTemplate: "Add a template",
+		openInRex: "Open in Rex",
+		openInRexFailed: (detail: string) => `Could not open in Rex: ${detail}`,
+		dispatchPromptChanged: "The pane's prompt changed before your choice was sent. Refreshed.",
+		dispatchPromptComplex: "Answer this prompt in Rex (it is truncated or needs custom input).",
+		tapToComment: "Tap a line to comment",
 		inboxReview: (title: string) => `Review: ${title}`,
 		rexTab: "Rex",
 		cardTab: "Card",

@@ -1,11 +1,23 @@
 # Workbench
 
+> **Requires [Rex](https://www.superlogical.com/rex) Server 1.1 (Public Preview)** for the full Rex dispatch feature set
+> (bracketed-paste replies via `com.superlogical.terminal.input`, active-viewport screen capture via `format`,
+> TOCTOU-safe choice replies, one-click **Open in Rex**, background subagent progress, automatic recap summaries, and
+> the optional `rex-plugin/workbench.lua` companion bridge block for `progress`/`ready`/`finish`/`block`/`attach` and
+> live Rex TUI sync).
+>
+> - **macOS:** Rex → *Settings → Server → Server Version* → click the info button next to *Installed* → select **Preview**.
+> - **Linux:** `curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --channel preview`
+> - **Rex 1.0 fallback:** basic dispatch, OSC 7501 status folding, `capture`, and `send`/`send-key` still degrade
+>   gracefully on Rex 1.0; the board, cards, and ADR log also work without Rex installed.
+> - **One-click "Open in Rex":** enable **Remote Control** in Rex (*Settings → General*).
+
 A development workflow workbench for Pi Roam: run a project from its Kanban **Board**, keep its **ADRs** (Architecture
 Decision Records), and dispatch every started card to a coding agent CLI (**Claude Code**, **Pi**, **Antigravity**) in
-a [Rex](https://github.com/earendil-works/rex) pane, in a git worktree of its own. Mirrors mitsuhiko's
-[pi-kanban-orchestrator](https://github.com/mitsuhiko/pi-kanban-orchestrator) (Kanbanestrator) — boards, cards,
-worktrees, landing, changes, notes, runs and the orchestrator — with the workbench's own **Rex dispatch** in place of
-Kanbanestrator's per-card Pi Roam agent sessions.
+a [Rex](https://www.superlogical.com/rex) pane, in a git worktree of its own. Mirrors mitsuhiko's
+[pi-kanban-orchestrator](https://github.com/mitsuhiko/pi-kanban-orchestrator) (Kanbanestrator v0.6.0) — boards, cards,
+worktrees, landing, changes, notes, runs, mobile/touch UX, and the orchestrator — with the workbench's own **Rex
+dispatch** (powered by **Rex Server 1.1 Public Preview**) in place of Kanbanestrator's per-card Pi Roam agent sessions.
 
 ## Design
 
@@ -29,8 +41,28 @@ Into a running Pi: open **Plugins → Add plugin** and enter this repository's U
 pi-roam plugin install https://github.com/ShawnRong/pi-roam-workbench
 ```
 
-Dispatching cards requires [Rex](https://github.com/earendil-works/rex) on the Pi's machine (`REX_BIN_DIR`, then
-`PATH`, then the bundled copy inside `Rex.app`); the board, cards and ADR log work without it.
+Dispatching cards requires **Rex Server 1.1 (Public Preview)** on the Pi's machine (`REX_BIN_DIR`, then `PATH`, then
+Rex 1.1's `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/…`, then the bundled copy
+inside `Rex.app`); the board, cards and ADR log work without it.
+
+### Optional: Rex 1.1 companion bridge plugin (`rex-plugin/workbench.lua`)
+
+To let agent CLIs in Rex panes call structured board actions (`progress`, `ready` with summary & screenshots, `finish`,
+`block`, `attach`) via `rex block call`, and to view/navigate/approve cards directly inside a live Rex TUI block, load
+`rex-plugin/workbench.lua` in `~/.config/rex/init.lua`:
+
+```lua
+if rex.plugin then -- requires Rex Server 1.1 (Public Preview)
+  local dir = "/path/to/pi-roam-workbench/rex-plugin"
+  package.path = package.path .. ";" .. dir .. "/?.lua"
+  rex.plugin({ name = "workbench.bridge", module = "workbench" })
+end
+```
+
+Reload Rex (`rex config reload`) and open a `workbench.bridge` block in your project's Rex session. Workbench
+auto-discovers the bridge block, injects the `rex block call` instructions into every dispatched card's prompt, syncs
+board cards into the Rex TUI (`h/j/k/l` move, `enter` jumps to the worker pane, `a` approves & lands a review card),
+and ingests agent reports and worktree screenshots back onto the board.
 
 ## The board
 
@@ -55,14 +87,22 @@ Dispatching cards requires [Rex](https://github.com/earendil-works/rex) on the P
    default, kept out of `git status`), runs the board's setup commands, mirrors the board's cards to
    `<folder>/.pi-roam/issues/` (`INDEX.md` + one Markdown file per card), and opens a **Rex pane** in the worktree
    running the board's dispatch template. The card is **Working**.
-3. **While it works** — Rex's program status is folded per block: `working` keeps the card busy; `blocked` (permission,
-   question, sign-in) marks it **asking** with the agent's message, and the card sheet can read the pane's screen
-   (`rex capture --trim`), click a numbered choice, type a reply (`rex send` + Enter), press Esc, and refresh; `done`
-   (or exit 0) offers the card for review; `error` (or a non-zero exit, a closed pane, a gone session, or ten quiet
-   minutes while working) marks it failed. A **stop** closes the pane and leaves the worktree for a retry.
-4. **Review** — the card waits in **Review** (in To do and in the app's **Inbox**). A person **lands** it (squash,
-   merge or rebase; locally, pushed, or as a GitHub pull request — after the board's checks), or **requests changes**:
-   the words go to the same Rex pane (`rex send`), or, if the pane is gone, a fresh dispatch carries them in its prompt.
+3. **While it works** — Rex's program status is folded per block: `working` keeps the card busy (with active background
+   subagent records surfaced into the card's live progress line); `blocked` (permission, question, sign-in) marks it
+   **asking** with the agent's message, and the card sheet captures the active viewport (`com.superlogical.terminal.format`
+   on Rex 1.1, falling back to `rex capture --trim`), parses numbered choices (with TOCTOU screen/timestamp verification
+   before pressing a digit, rejecting truncated or multi-select prompts), sends replies via Rex 1.1 bracketed paste
+   (`com.superlogical.terminal.input`), offers **Open in Rex** to jump straight to the live pane, plus Esc and Refresh;
+   when `done` arrives (or exit 0), Workbench also inspects the agent's local transcript (Claude Code `away_summary` /
+   last message, or Pi session) to auto-populate the review **summary** and catch turns that ended on a natural-language
+   question (keeping them **asking** instead of prematurely moving to Review); `error` (or a non-zero exit, a closed
+   pane, a gone session, or ten quiet minutes while working) marks it failed. A **stop** closes the pane and leaves the
+   worktree for a retry.
+4. **Review** — the card waits in **Review** (in To do and in the app's **Inbox**, counted in the sidebar badge). A
+   person **lands** it (squash, merge or rebase; locally, pushed, or as a GitHub pull request — after the board's
+   checks), or **requests changes**: the words and line comments (plus any newly attached files materialized under
+   `.pi-roam/attachments/`) go atomically to the same Rex pane via bracketed paste, or, if the pane is gone, a fresh
+   dispatch carries them in its prompt.
 5. **Done** — landing merges the branch, then cleanup closes the pane and removes the worktree and branch. Work that
    didn't land stays on its branch when a card is abandoned, and taking the card up again goes on from there.
 
@@ -75,9 +115,11 @@ ticket. One template is the board's default; another can be picked per dispatch 
 with an optional note for that dispatch alone.
 
 The prompt a dispatch sends joins, with blank lines: the template's skills, `#<number> <title>`, the path of the card's
-mirror file (or the description inline when the folder can't be written), the worktree's branch and rules (commit
-there, the board merges; don't merge, push or remove the worktree), the template's extra prompt, then the thread's
-undelivered comments and the dispatch's note.
+mirror file (or the description inline when the folder can't be written), summaries of completed prerequisite cards
+(`blockedBy`), materialized attachment paths (`.pi-roam/attachments/<number>/…`, gitignored), the worktree's branch and
+rules (commit there, the board merges; don't merge, push or remove the worktree), `rex block call` bridge instructions
+(when a Rex 1.1 `workbench.bridge` block is open in the session), the template's extra prompt, then undelivered
+comments (including backlog comments) and the dispatch's note.
 
 ### Rex session choice
 
@@ -109,11 +151,12 @@ run in Rex panes and report through Rex's program status, not through board tool
 ## Limits
 
 - **Review waits are the board's own state** (a card in Review), not Pi Roam requests: they show in the app's To do and
-  Inbox and are never stale; Pi's global Request Inbox does not list them.
-- Card agents in Rex cannot call board tools (`progress`, `attach`, agent comments): the agent's report is its program
-  status, its words in the pane, and the commits in its worktree. Comments to a card reach it as text in its pane.
-- **Tokens** are not counted (Rex has none); `pi` and `agy` program-status reporting is unmeasured, so for them the
-  process exit is the completion signal.
+  Inbox (with sidebar count) and are never stale; Pi's global Request Inbox does not list them.
+- Card agents in Rex do not hold Pi Roam worker tools directly; to call `progress`, `ready` (with screenshots), `finish`,
+  `block`, or `attach`, load the optional Rex 1.1 companion plugin (`rex-plugin/workbench.lua`). Without it, Workbench
+  still reads OSC 7501 status, background task progress, and Claude Code / Pi local session recaps automatically.
+- **Tokens** are not counted (Rex has none); `agy` program-status reporting is unmeasured, so for it process exit is the
+  completion signal unless it emits OSC 7501.
 - A worktree is no sandbox; files live in Pi's data folder; descriptions are edited by one person at a time.
 
 ## Files
@@ -127,7 +170,9 @@ run in Rex panes and report through Rex's program status, not through board tool
 | `adr-domain.ts`, `adrs.ts`, `adr-screen.tsx`, `adr-pane.tsx`, `adr.module.css` | The ADR log: rules, Markdown mirror, reader/editor, pane. |
 | `agents.ts` | Agent CLI command table and the dispatch prompt builder. |
 | `issues.ts` | Ticket mirror: file naming, Markdown, `INDEX.md`, `materializeIssues` for `.pi-roam/issues/`. |
-| `rex.ts` | Rex CLI runner: sessions, blocks (list and reconciliation), folders, program status snapshots, optional pane details (`process`, `title`, `input_mode`), event stream, capture/send/send-key, close, binary lookup. |
+| `rex.ts` | Rex CLI runner: sessions, blocks (list, creator names, reconciliation), folders, program status snapshots (with `owner.pid`, `id`, `title`), optional pane details, event stream, Rex 1.1 active-viewport `format` capture / `input` bracketed paste / `focusPane` (with Rex 1.0 fallback), custom `callBlock`, close, binary lookup (including Rex 1.1 Preview). |
+| `agent-transcript.ts` | Local session transcript reader (Claude Code `away_summary` & last message, Pi session matching) and implicit-question detector. |
+| `bridge.ts`, `rex-plugin/workbench.lua` | Rex Server 1.1 Public Preview companion Lua block (`workbench.bridge`): agent RPC (`progress`/`ready`/`finish`/`block`/`attach`) and live Rex Kanban TUI (`enter` jump, `a` approve). |
 | `dispatch.ts` | Rex session selection for a dispatch (remembered, project folder, or new). |
 | `dispatch-prompt.ts` | Parsing captured Rex pane screens: tail and numbered option menus. |
 | `dispatch-watch.ts` | Pure fold of OSC 7501 records and `rex events --json` into phases and stalls. |

@@ -22,6 +22,6 @@ export default defineFacet((host, _self) => {
 	serveEngine(host, rex, (change) => {
 		sink = change;
 	});
-	serveDispatchWatch(host, rex, (row, folded, pane) => sink?.(row, folded, pane));
+	serveDispatchWatch(host, rex, (row, folded, pane, meta) => sink?.(row, folded, pane, meta));
 	serveViewer(host);
 });
